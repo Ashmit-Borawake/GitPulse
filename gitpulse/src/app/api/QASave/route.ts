@@ -91,7 +91,29 @@ export async function POST(request: Request) {
             );
         }
 
-        // ── 6. Persist ───────────────────────────────────────────────────────────
+        // ── 6. Prevent duplicate saves ──────────────────────────────────────────
+        const existingQuestion = await db.question.findFirst({
+            where: {
+                projectId: projectId.trim(),
+                userId: session.user.id,
+                question: question.trim(),
+                answer,
+            },
+        });
+
+        if (existingQuestion) {
+            return NextResponse.json(
+                {
+                    success: true,
+                    alreadySaved: true,
+                    message: 'Answer already saved.',
+                    question: existingQuestion,
+                },
+                { status: 200 },
+            );
+        }
+
+        // ── 7. Persist ───────────────────────────────────────────────────────────
         const savedQuestion = await db.question.create({
             data: {
                 question: question.trim(),

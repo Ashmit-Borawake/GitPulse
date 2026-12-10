@@ -26,6 +26,7 @@ export default function AskQuestionCard() {
     CodeFileReference[]
   >([]);
   const [saving, setSaving] = React.useState(false);
+  const [saved, setSaved] = React.useState(false);
 
   const handleSaveAnswer = async () => {
     if (!project?.id) {
@@ -38,7 +39,7 @@ export default function AskQuestionCard() {
       return;
     }
 
-    if (loading || saving) return;
+    if (loading || saving || saved) return;
 
     setSaving(true);
     try {
@@ -61,6 +62,7 @@ export default function AskQuestionCard() {
         );
       }
 
+      setSaved(true);
       toast.success("Answer saved successfully!");
     } catch (error) {
       const message =
@@ -84,6 +86,7 @@ export default function AskQuestionCard() {
     setOpen(true);
     setAnswer("");
     setFilesReferences([]);
+    setSaved(false);
 
     const loadingToastId = toast.loading("GitPulse is thinking…");
 
@@ -173,12 +176,11 @@ export default function AskQuestionCard() {
 
               <Button
                 type="button"
-                variant="outline"
-                disabled={loading || saving || !answer.trim() || !project?.id}
+                disabled={loading || saving || saved || !answer.trim() || !project?.id}
                 onClick={handleSaveAnswer}
-                className="cursor-pointer"
+                className="mr-10 bg-black text-white hover:bg-black/90 cursor-pointer"
               >
-                {saving ? "Saving…" : "Save Answer"}
+                {saving ? "Saving…" : saved ? "Saved" : "Save Answer"}
               </Button>
             </div>
           </DialogHeader>
@@ -219,6 +221,7 @@ export default function AskQuestionCard() {
               setOpen(false);
               setAnswer("");
               setFilesReferences([]);
+              setSaved(false);
             }}
           >
             Close
