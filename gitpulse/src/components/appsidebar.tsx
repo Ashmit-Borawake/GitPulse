@@ -1,13 +1,32 @@
-'use client'
+"use client";
 
-import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
-import { Button } from "@/components/ui/button"
-import { Bot, CreditCard, LayoutDashboard, Plus, Presentation, PanelLeftClose, PanelLeftOpen } from "lucide-react"
-import Link from "next/link"
-import { usePathname } from "next/navigation"
-import { cn } from "@/lib/utils"
-import { useProject } from "@/hooks/use-project"
-import { toast } from "sonner"
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from "@/components/ui/sidebar";
+import { Button } from "@/components/ui/button";
+import {
+  Bot,
+  CreditCard,
+  LayoutDashboard,
+  Plus,
+  Presentation,
+  PanelLeftClose,
+  PanelLeftOpen,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { cn } from "@/lib/utils";
+import { useProject } from "@/hooks/use-project";
+import { toast } from "sonner";
 
 const items = [
   {
@@ -21,21 +40,21 @@ const items = [
     icon: Bot,
   },
   {
-    title: "Workspace",
-    url: "/workspace",
+    title: "Analytics",
+    url: "/Analytics",
     icon: Presentation,
   },
   {
     title: "Billing",
     url: "/billing",
     icon: CreditCard,
-  }
-]
+  },
+];
 
 export function AppSidebar() {
-  const pathname = usePathname()
-  const { open, toggleSidebar } = useSidebar()
-  const { projects, projectId, setProjectId, isLoading } = useProject()
+  const pathname = usePathname();
+  const { open, toggleSidebar } = useSidebar();
+  const { projects, projectId, setProjectId, isLoading } = useProject();
 
   const hasNoProjects = !isLoading && projects && projects.length === 0;
   return (
@@ -44,54 +63,70 @@ export function AppSidebar() {
         <div className="flex items-center justify-between pt-2">
           <div className="flex items-center gap-2">
             {open ? (
-              <div className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-primary-foreground font-bold">
+              <div className="bg-primary text-primary-foreground flex h-8 w-8 items-center justify-center rounded-md font-bold">
                 G
               </div>
             ) : (
-              <div 
-                className="group flex h-8 w-8 cursor-pointer items-center justify-center rounded-md bg-primary text-primary-foreground font-bold hover:bg-primary/90"
+              <div
+                className="group bg-primary text-primary-foreground hover:bg-primary/90 flex h-8 w-8 cursor-pointer items-center justify-center rounded-md font-bold"
                 onClick={toggleSidebar}
               >
                 <span className="group-hover:hidden">G</span>
-                <PanelLeftOpen className="hidden group-hover:block h-5 w-5" />
+                <PanelLeftOpen className="hidden h-5 w-5 group-hover:block" />
               </div>
             )}
-            <h1 className="text-xl font-bold text-primary/80 group-data-[collapsible=icon]:hidden">
+            <h1 className="text-primary/80 text-xl font-bold group-data-[collapsible=icon]:hidden">
               GitPulse
             </h1>
           </div>
           {open && (
-            <Button variant="ghost" size="icon" onClick={toggleSidebar} className="h-8 w-8 text-sidebar-foreground/70 hover:text-sidebar-foreground">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={toggleSidebar}
+              className="text-sidebar-foreground/70 hover:text-sidebar-foreground h-8 w-8"
+            >
               <PanelLeftClose />
             </Button>
           )}
         </div>
       </SidebarHeader>
-      
+
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel>
-            Application
-          </SidebarGroupLabel>
+          <SidebarGroupLabel>Application</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {items.map(item => {
-                const isProjectRequired = ["/dashboard", "/QA", "/workspace"].includes(item.url);
+              {items.map((item) => {
+                const isProjectRequired = [
+                  "/dashboard",
+                  "/QA",
+                  "/workspace",
+                ].includes(item.url);
                 const isDisabled = isProjectRequired && hasNoProjects;
 
                 return (
                   <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton 
+                    <SidebarMenuButton
                       render={
                         isDisabled ? (
-                          <div 
-                            className="cursor-pointer list-none" 
-                            onClick={() => toast.error("Please Create Project First !")}
+                          <div
+                            className="cursor-pointer list-none"
+                            onClick={() =>
+                              toast.error("Please Create Project First !")
+                            }
                           />
                         ) : (
-                          <Link href={item.url} className={cn({
-                            '!bg-primary !text-white': pathname === item.url
-                          }, 'list-none')} />
+                          <Link
+                            href={item.url}
+                            className={cn(
+                              {
+                                "!bg-primary !text-white":
+                                  pathname === item.url,
+                              },
+                              "list-none",
+                            )}
+                          />
                         )
                       }
                     >
@@ -99,50 +134,56 @@ export function AppSidebar() {
                       <span>{item.title}</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
-                )
+                );
               })}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
 
         <SidebarGroup>
-          <SidebarGroupLabel>
-            Your Projects
-          </SidebarGroupLabel>
+          <SidebarGroupLabel>Your Projects</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {projects?.map(project => {
+              {projects?.map((project) => {
                 return (
                   <SidebarMenuItem key={project.id}>
-                    <SidebarMenuButton 
-                      className="group-data-[collapsible=icon]:!p-1 cursor-pointer"
+                    <SidebarMenuButton
+                      className="cursor-pointer group-data-[collapsible=icon]:!p-1"
                       onClick={() => setProjectId(project.id)}
                     >
-                      <div className={cn(
-                        'rounded-sm border size-6 flex items-center justify-center text-xs bg-white text-primary shrink-0',
-                        {
-                          'bg-primary text-white': project.id === projectId,
-                        }
-                      )}>
+                      <div
+                        className={cn(
+                          "text-primary flex size-6 shrink-0 items-center justify-center rounded-sm border bg-white text-xs",
+                          {
+                            "bg-primary text-white": project.id === projectId,
+                          },
+                        )}
+                      >
                         {project.name[0]}
                       </div>
-                      <span className="group-data-[collapsible=icon]:hidden">{project.name}</span>
+                      <span className="group-data-[collapsible=icon]:hidden">
+                        {project.name}
+                      </span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
-                )
+                );
               })}
               <div className="h-2"></div>
               <SidebarMenuItem>
-                <SidebarMenuButton variant="outline" render={<Link href='/create-project' />}>
+                <SidebarMenuButton
+                  variant="outline"
+                  render={<Link href="/create-project" />}
+                >
                   <Plus />
-                  <span className="group-data-[collapsible=icon]:hidden">Create Project</span>
+                  <span className="group-data-[collapsible=icon]:hidden">
+                    Create Project
+                  </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
     </Sidebar>
-  )
+  );
 }
