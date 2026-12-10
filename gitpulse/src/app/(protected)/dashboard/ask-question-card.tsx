@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useProject } from "@/hooks/use-project";
+import { useRefetch } from "@/hooks/use-refetch";
 import React from "react";
 import { toast } from "sonner";
 import MDEditor from "@uiw/react-md-editor";
@@ -18,6 +19,7 @@ import CodeReferences, { type CodeFileReference } from "./code-references";
 
 export default function AskQuestionCard() {
   const { project } = useProject();
+  const refetch = useRefetch();
   const [open, setOpen] = React.useState(false);
   const [question, setQuestion] = React.useState("");
   const [loading, setLoading] = React.useState(false);
@@ -64,6 +66,7 @@ export default function AskQuestionCard() {
 
       setSaved(true);
       toast.success("Answer saved successfully!");
+      void refetch();
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Failed to save answer.";

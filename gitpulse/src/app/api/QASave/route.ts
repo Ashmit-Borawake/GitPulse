@@ -4,6 +4,85 @@ import { db } from '@/server/db';
 import type { InputJsonValue } from '@prisma/client/runtime/library';
 
 /**
+ * GET /api/QASave?projectId=<string>
+ *
+ * Fetches all saved questions for a project, including author details,
+ * ordered newest-first.
+ */
+export async function GET(request: Request) {
+    try {
+        // ── 1. Authenticate ─────────────────────────────────────────────────────
+        const session = await auth.api.getSession({
+            headers: request.headers,
+        });
+
+        if (!session?.user) {
+            return NextResponse.json(
+                { error: 'Unauthorized' },
+                { status: 401 },
+            );
+        }
+
+        // ── 2. Validate query params ────────────────────────────────────────────
+        const { searchParams } = new URL(request.url);
+        const projectId = searchParams.get('projectId');
+
+        if (!projectId?.trim()) {
+            return NextResponse.json(
+                { error: 'projectId is required.' },
+                { status: 400 },
+            );
+        }
+
+        // ── 3. Authorise: confirm this user is a member of the project ───────────
+        const projectAccess = await db.userToProject.findUnique({
+            where: {
+                userId_projectId: {
+                    userId: session.user.id,
+                    projectId: projectId.trim(),
+                },
+            },
+            select: { projectId: true },
+        });
+
+        if (!projectAccess) {
+            return NextResponse.json(
+                { error: 'Project not found or access denied.' },
+                { status: 403 },
+            );
+        }
+
+        // ── 4. Fetch saved questions ────────────────────────────────────────────
+        const questions = await db.question.findMany({
+            where: {
+                projectId: projectId.trim(),
+            },
+            include: {
+                user: true,
+            },
+            orderBy: {
+                createdAt: 'desc',
+            },
+        });
+
+        return NextResponse.json(
+            {
+                success: true,
+                questions,
+            },
+            { status: 200 },
+        );
+    } catch (error) {
+        console.error('[QASave] Failed to fetch questions:', error);
+
+        return NextResponse.json(
+            { error: 'Failed to fetch questions.' },
+            { status: 500 },
+        );
+    }
+}
+
+/**
  * POST /api/QASave
  *
  * Persists a generated question + answer pair to the database.

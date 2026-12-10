@@ -4,8 +4,13 @@ export const useRefetch = () => {
   const queryClient = useQueryClient();
 
   return async () => {
-    await queryClient.refetchQueries({
-      queryKey: ['projects'],
-    });
+    await Promise.all([
+      queryClient.refetchQueries({
+        queryKey: ['projects'],
+      }),
+      queryClient.refetchQueries({
+        queryKey: ['questions'],
+      }),
+    ]);
   };
 };

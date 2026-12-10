@@ -65,6 +65,8 @@ const DashboardPage = () => {
         </div>
       </div>
       <div className="mt-8"></div>
+      <h2 className="text-xl font-semibold">Latest Commit Summary</h2>
+      <div className="h-2"></div>
       <CommitLog />
     </div>
   );
