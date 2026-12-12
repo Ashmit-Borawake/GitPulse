@@ -128,6 +128,7 @@ export async function GET(request: Request) {
                         userId: session.user.id,
                     },
                 },
+                deletedAt: null,
             },
         });
 
@@ -139,7 +140,62 @@ export async function GET(request: Request) {
             { status: 500 }
         );
     }
+}
 
-    //archive project
-    
+export async function PATCH(request: Request) {
+    try {
+        const session = await auth.api.getSession({
+            headers: request.headers,
+        });
+
+        if (!session?.user) {
+            return NextResponse.json(
+                { error: 'Unauthorized' },
+                { status: 401 }
+            );
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+            projectId?: string;
+        };
+        const projectId = body.projectId?.trim();
+
+        if (!projectId) {
+            return NextResponse.json(
+                { error: 'projectId is required' },
+                { status: 400 }
+            );
+        }
+
+        // Verify the project belongs to the authenticated user before archiving
+        const membership = await db.userToProject.findUnique({
+            where: {
+                userId_projectId: {
+                    userId: session.user.id,
+                    projectId,
+                },
+            },
+            select: { projectId: true },
+        });
+
+        if (!membership) {
+            return NextResponse.json(
+                { error: 'Project not found or access denied' },
+                { status: 403 }
+            );
+        }
+
+        const project = await db.project.update({
+            where: { id: projectId },
+            data: { deletedAt: new Date() },
+        });
+
+        return NextResponse.json(project);
+    } catch (error) {
+        console.error('Failed to archive project:', error);
+        return NextResponse.json(
+            { error: 'Failed to archive project' },
+            { status: 500 }
+        );
+    }
 }

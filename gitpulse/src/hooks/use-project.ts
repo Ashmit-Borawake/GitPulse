@@ -29,7 +29,7 @@ export const useProject = () => {
 
     useEffect(() => {
         if (!isLoading && projects && projects.length === 0) {
-            if (['/dashboard', '/QA', '/workspace'].includes(pathname)) {
+            if (['/dashboard', '/QA', '/Analytics'].includes(pathname)) {
                 router.push('/create-project');
             }
         }

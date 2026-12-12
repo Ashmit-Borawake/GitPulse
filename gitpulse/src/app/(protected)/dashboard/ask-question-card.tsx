@@ -1,5 +1,4 @@
 "use client";
-/* eslint-disable @typescript-eslint/no-unused-vars */
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -45,7 +44,7 @@ export default function AskQuestionCard() {
 
     setSaving(true);
     try {
-      const res = await fetch("/api/QASave", {
+      const res = await fetch("/api/QuesSave", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -94,7 +93,7 @@ export default function AskQuestionCard() {
     const loadingToastId = toast.loading("GitPulse is thinking…");
 
     try {
-      const res = await fetch("/api/QA", {
+      const res = await fetch("/api/Q&A", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

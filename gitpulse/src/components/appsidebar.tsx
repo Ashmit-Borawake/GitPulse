@@ -101,7 +101,7 @@ export function AppSidebar() {
                 const isProjectRequired = [
                   "/dashboard",
                   "/QA",
-                  "/workspace",
+                  "/Analytics",
                 ].includes(item.url);
                 const isDisabled = isProjectRequired && hasNoProjects;
 

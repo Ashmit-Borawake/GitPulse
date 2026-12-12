@@ -106,7 +106,7 @@ export default function CodeReferences({ filesReferences, projectId }: Props) {
       setLoadingPath(filePath);
       try {
         const res = await fetch(
-          `/api/source-code?projectId=${encodeURIComponent(projectId)}&filePath=${encodeURIComponent(filePath)}`,
+          `/api/References_code?projectId=${encodeURIComponent(projectId)}&filePath=${encodeURIComponent(filePath)}`,
         );
         if (res.ok) {
           const data = (await res.json()) as { sourceCode: string };

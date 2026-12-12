@@ -14,13 +14,9 @@ type Response = {
 
 
 
-// Fetches and returns the top 10 most recent commits from a given GitHub repository URL.
-export const getCommitHashes = async (
-    githubUrl: string,
-    githubToken?: string
-): Promise<Response[]> => {
-    // Parse owner and repo from github URL
-    const urlParts = githubUrl.split("/");
+/** Parses `owner`/`repo` from a GitHub URL and returns an authenticated Octokit client. */
+export const createOctokitAndRepo = (githubUrl: string, githubToken?: string) => {
+    const urlParts = githubUrl.replace(/\/+$/, "").replace(/\.git$/, "").split("/");
     const owner = urlParts[urlParts.length - 2];
     const repo = urlParts[urlParts.length - 1];
 
@@ -33,6 +29,16 @@ export const getCommitHashes = async (
     const octokit = new Octokit({
         ...(token ? { auth: token } : {}),
     });
+
+    return { octokit, owner, repo };
+};
+
+// Fetches and returns the top 10 most recent commits from a given GitHub repository URL.
+export const getCommitHashes = async (
+    githubUrl: string,
+    githubToken?: string
+): Promise<Response[]> => {
+    const { octokit, owner, repo } = createOctokitAndRepo(githubUrl, githubToken);
 
     const { data } = await octokit.rest.repos.listCommits({
         owner,
@@ -86,28 +92,24 @@ export const filterUnprocessedCommits = async (
     );
 };
 
-// Fetches the raw .diff content for a single commit from GitHub.
+// Fetches the raw .diff content for a single commit via the GitHub REST API (supports private repos).
 const fetchCommitDiff = async (
     githubUrl: string,
     commitHash: string,
     githubToken?: string
 ): Promise<string> => {
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
-    const token = githubToken || process.env.GITHUB_TOKEN;
-    const res = await fetch(`${githubUrl}/commit/${commitHash}.diff`, {
-        headers: { 
-            Accept: "application/vnd.github.v3.diff",
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
+    const { octokit, owner, repo } = createOctokitAndRepo(githubUrl, githubToken);
+
+    const { data } = await octokit.rest.repos.getCommit({
+        owner,
+        repo,
+        ref: commitHash,
+        mediaType: {
+            format: "diff",
         },
     });
 
-    if (!res.ok) {
-        throw new Error(
-            `Failed to fetch diff for ${commitHash}: ${res.status} ${res.statusText}`
-        );
-    }
-
-    return res.text();
+    return typeof data === "string" ? data : "";
 };
 
 // Tracks active pollCommits executions per project to prevent duplicate concurrent runs.

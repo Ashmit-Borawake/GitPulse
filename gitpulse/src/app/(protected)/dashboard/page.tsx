@@ -6,6 +6,7 @@ import Link from "next/link";
 import React from "react";
 import CommitLog from "./commit-log";
 import AskQuestionCard from "./ask-question-card";
+import ArchiveButton from "./archive-button";
 
 const DashboardPage = () => {
   const { project } = useProject();
@@ -53,15 +54,13 @@ const DashboardPage = () => {
         <div className="flex items-center gap-4">
           {/* <TeamMembers /> */}
           {/* <InviteButton /> */}
-          {/* <ArchiveButton /> */}
+          <ArchiveButton />
         </div>
       </div>
-
 
       <div className="mt-4">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-5">
           <AskQuestionCard />
-          {/* <WorkSpaceCard /> */}
         </div>
       </div>
       <div className="mt-8"></div>

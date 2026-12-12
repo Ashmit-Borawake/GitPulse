@@ -51,7 +51,7 @@ export default function QAPage() {
     queryKey: ["questions", projectId],
     queryFn: async () => {
       const res = await fetch(
-        `/api/QASave?projectId=${encodeURIComponent(projectId)}`,
+        `/api/QuesSave?projectId=${encodeURIComponent(projectId)}`,
       );
       if (!res.ok) {
         throw new Error("Failed to fetch saved questions.");

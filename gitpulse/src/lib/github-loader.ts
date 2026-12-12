@@ -3,6 +3,7 @@ import { GithubRepoLoader } from "@langchain/community/document_loaders/web/gith
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { type Document } from "@langchain/core/documents";
 import { generateEmbedding } from "./gemini";
+import { createOctokitAndRepo } from "./github";
 import { db } from "@/server/db";
 
 
@@ -408,12 +409,26 @@ export const loadGithubRepo = async (
     `[GitHub Loader] Authentication: ${token ? "authenticated" : "unauthenticated"}`
   );
 
+  // Detect the repository's default branch (e.g. main, master, ashmit) instead of hardcoding "main".
+  let branch = "main";
+  try {
+    const { octokit, owner, repo } = createOctokitAndRepo(githubUrl, token);
+    const { data: repoInfo } = await octokit.rest.repos.get({ owner, repo });
+    if (repoInfo.default_branch) {
+      branch = repoInfo.default_branch;
+    }
+  } catch (err) {
+    console.warn("[GitHub Loader] Could not detect default branch, falling back to 'main':", err);
+  }
+
+  console.log(`[GitHub Loader] Using branch: ${branch}`);
+
   const loader = new GithubRepoLoader(githubUrl, {
     // Only pass accessToken if a real token was provided.
     // An empty string causes a malformed Authorization header and
     // wastes the unauthenticated rate-limit quota (60 req/hr).
     ...(token ? { accessToken: token } : {}),
-    branch: "main",
+    branch,
 
     ignoreFiles: [
       // -----------------------------------------------------------------------
