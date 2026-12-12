@@ -189,9 +189,9 @@ Returns all `Project` records where the current user has a `UserToProject` membe
 
 ---
 
-### `GET /api/source-code` — Fetch Source Code
+### `GET /api/References_code` — Fetch Source Code
 
-**File:** `src/app/api/source-code/route.ts`
+**File:** `src/app/api/References_code/route.ts`
 
 | Property | Value |
 |---|---|
@@ -216,9 +216,9 @@ Returns all `Project` records where the current user has a `UserToProject` membe
 
 ---
 
-### `POST /api/QA` — RAG Q&A Streaming
+### `POST /api/Q&A` — RAG Q&A Streaming
 
-**File:** `src/app/api/QA/route.ts`
+**File:** `src/app/api/Q&A/route.ts`
 
 | Property | Value |
 |---|---|
@@ -260,6 +260,28 @@ Headers:
 { "error": "An error occurred while processing your question." }
 ```
 If an error occurs mid-stream, the stream gracefully enqueues an error message and closes, preventing server crashes.
+
+---
+
+### `GET & POST /api/QuesSave` — Saved Q&A Persistence
+
+**File:** `src/app/api/QuesSave/route.ts`
+
+| Property | Value |
+|---|---|
+| Methods | `GET`, `POST` |
+| Auth | Required (`auth.api.getSession`) + `UserToProject` membership check |
+
+**`GET /api/QuesSave?projectId=<string>`:**
+- Validates session (`401`), non-empty `projectId` (`400`), and `UserToProject` membership (`403`).
+- Queries `db.question.findMany` for `projectId`, including `user`, ordered by `createdAt: 'desc'`.
+- Returns `{ success: true, questions }` (`200`).
+
+**`POST /api/QuesSave`:**
+- Request body: `{ projectId: string, question: string, answer: string, filesReferences?: CodeFileReference[] | null }`.
+- Validates session (`401`), JSON body and required strings (`400`), optional `filesReferences` array/null (`400`), and `UserToProject` membership (`403`).
+- Checks for an existing identical `(projectId, userId, question, answer)` row; if found, returns `{ success: true, alreadySaved: true, message: 'Answer already saved.', question: existingQuestion }` (`200`).
+- Otherwise inserts a new `Question` row with `userId` from the server session and returns `{ success: true, message: 'Answer saved successfully.', question: savedQuestion }` (`201`).
 
 ---
 
@@ -322,7 +344,7 @@ const membership = await db.userToProject.findUnique({
 if (!membership) → 403 "Project not found or access denied"
 ```
 
-`/api/QA` currently does not validate project membership explicitly — the `projectId` filter in the pgvector query naturally scopes retrieval to that project's data, preventing cross-project leakage. Authentication-level ownership check is not implemented on this endpoint.
+`/api/Q&A` currently does not validate project membership explicitly — the `projectId` filter in the pgvector query naturally scopes retrieval to that project's data, preventing cross-project leakage. Authentication-level ownership check is not implemented on this endpoint.
 
 ---
 
@@ -1313,7 +1335,8 @@ Structured log prefixes used throughout the pipeline:
 | `[Gemini Q&A]` | `gemini.ts` | Retrieval results, context construction |
 | `[GitHub Commits]` | `github.ts` | Commit detection, diff fetching |
 | `[Database]` | `github.ts`, `github-loader.ts` | DB insertions |
-| `[API QA]` | `api/QA/route.ts` | Q&A request lifecycle |
+| `[API QA]` | `api/Q&A/route.ts` | Q&A request lifecycle |
+| `[QuesSave]` | `api/QuesSave/route.ts` | Saved Q&A fetch & persistence events |
 
 **Why structured prefixes?** Makes it trivial to `grep` specific subsystems from production logs. For example, `grep "[Gemini Generation]"` shows only generation pool events.
 
@@ -1447,7 +1470,7 @@ All items below are genuinely planned and not currently implemented.
 | **Incremental indexing** | Index only changed/new files since last indexing run |
 | **Credits deduction** | Deduct `User.credits` per Q&A call; block when depleted |
 | **Usage analytics** | Track Q&A usage, indexing stats, and key utilization per project |
-| **Q&A authorization** | Add explicit `UserToProject` membership check in `/api/QA` |
+| **Q&A authorization** | Add explicit `UserToProject` membership check in `/api/Q&A` |
 
 ---
 
@@ -1489,7 +1512,7 @@ db.project.create + db.userToProject.create (single Prisma write)
 ```
 User types question in AskQuestionCard → submits form
     ↓
-POST /api/QA { question, projectId }
+POST /api/Q&A { question, projectId }
     ↓
 Validate question (max 2000 chars) + projectId (non-empty)
     ↓

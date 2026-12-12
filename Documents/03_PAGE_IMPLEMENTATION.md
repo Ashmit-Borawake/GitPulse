@@ -44,12 +44,13 @@ It does **not** cover backend internals — that is `04_BACKEND_AND_RAG.md`.
 | `/auth/signup` | `src/app/auth/signup/page.tsx` | Public | User registration | ✅ Implemented |
 | `/dashboard` | `src/app/(protected)/dashboard/page.tsx` | Protected | Main dashboard with Commit Log + Ask Question | ✅ Implemented |
 | `/create-project` | `src/app/(protected)/create-project/page.tsx` | Protected | Link a new GitHub repository | ✅ Implemented |
-| `/QA` | `src/app/(protected)/QA/page.tsx` | Protected | QA page placeholder | 🟡 Placeholder |
+| `/QA` | `src/app/(protected)/QA/page.tsx` | Protected | Ask questions + browse saved Q&A history in a slide-over sheet | ✅ Implemented |
 | `/api/auth/[...all]` | `src/app/api/auth/[...all]/route.ts` | — | Better Auth API handler | ✅ Implemented |
 | `/api/project` | `src/app/api/project/route.ts` | Auth required | Create/list projects | ✅ Implemented |
 | `/api/commits` | `src/app/api/commits/route.ts` | Auth required | Fetch commits for a project | ✅ Implemented |
-| `/api/QA` | `src/app/api/QA/route.ts` | Auth not checked (projectId validates scope) | RAG Q&A streaming endpoint | ✅ Implemented |
-| `/api/source-code` | `src/app/api/source-code/route.ts` | Auth required | Fetch reconstructed source code for a file | ✅ Implemented |
+| `/api/Q&A` | `src/app/api/Q&A/route.ts` | Auth not checked (projectId validates scope) | RAG Q&A streaming endpoint | ✅ Implemented |
+| `/api/QuesSave` | `src/app/api/QuesSave/route.ts` | Auth required | Fetch saved questions (GET) / Save Q&A pair (POST) | ✅ Implemented |
+| `/api/References_code` | `src/app/api/References_code/route.ts` | Auth required | Fetch reconstructed source code for a file | ✅ Implemented |
 
 ---
 
@@ -200,6 +201,8 @@ This is the primary implemented AI interaction feature.
 | `loading` | `boolean` | Whether a Q&A request is in flight |
 | `answer` | `string` | Accumulated streaming answer text |
 | `filesReferences` | `{ fileName, filePath, chunkIndex, similarity }[]` | Parsed file references from response header |
+| `saving` | `boolean` | Whether a Save Answer request is in flight |
+| `saved` | `boolean` | Whether the current answer has already been saved |
 
 ### Submission Flow — Step by Step
 
@@ -216,7 +219,7 @@ setFilesReferences([])     ← clear previous references
     ↓
 toast.loading("GitPulse is thinking…")
     ↓
-POST /api/QA
+POST /api/Q&A
     body: { question: string, projectId: string }
     Content-Type: application/json
     ↓
@@ -252,9 +255,10 @@ finally:
 ### Current Dialog Content
 
 The Dialog currently renders:
-- The streaming `answer` string formatted with Markdown (using `react-markdown` and `react-syntax-highlighter` or similar).
+- A header with the GitPulse brand mark and a **Save Answer** button (`handleSaveAnswer` → `POST /api/QuesSave`, disabled while streaming/saving/saved, triggers `useRefetch()` on success).
+- The streaming `answer` string formatted with Markdown (`@uiw/react-md-editor`'s `MDEditor.Markdown`).
 - A `<CodeReferences>` component which displays a Base UI Tabs interface for the retrieved files.
-- Selecting a file tab fetches its full reconstructed source code from `/api/source-code` and displays it in a syntax-highlighted block.
+- Selecting a file tab fetches its full reconstructed source code from `/api/References_code` and displays it in a syntax-highlighted block.
 
 ### Why the Header is Read Before the Body
 
@@ -383,7 +387,7 @@ The `summary` field (AI-generated bullet points) is rendered inside a `<pre>` ta
 
 The main navigation sidebar. Contains:
 - GitPulse brand identity
-- Navigation items (Dashboard, Q&A, etc.)
+- Navigation items: Dashboard (`/dashboard`), Q&A (`/QA`), Analytics (`/Analytics`, renamed from Workspace), Billing (`/billing`)
 - Project list from user's projects
 - Create Project link
 - User button
@@ -412,7 +416,7 @@ Manages project selection state. Provides:
 
 **File:** `src/hooks/use-refetch.ts`
 
-Provides a `refetch()` function that invalidates React Query caches (e.g., used after project creation to refresh the sidebar project list).
+Provides a `refetch()` function that refetches React Query `['projects']` and `['questions']` queries in parallel (used after project creation or saving a Q&A answer).
 
 ### UI Components (`src/components/ui/`)
 
@@ -427,7 +431,7 @@ All from **shadcn** — copied directly into the project:
 | `input.tsx` | Create Project form |
 | `label.tsx` | Forms |
 | `separator.tsx` | Layout |
-| `sheet.tsx` | Mobile sidebar drawer |
+| `sheet.tsx` | Mobile sidebar drawer, `/QA` saved-question detail sheet |
 | `sidebar.tsx` | AppSidebar primitives |
 | `skeleton.tsx` | Loading states |
 | `tabs.tsx` | Base UI tabs used for file references |
@@ -446,8 +450,10 @@ All from **shadcn** — copied directly into the project:
 | Create Project page | `/api/project` | POST | Create project + trigger commit sync + background indexing |
 | AppSidebar / useProject hook | `/api/project` | GET | Fetch user's projects |
 | CommitLog | `/api/commits` | GET `?projectId` | Fetch commits for selected project |
-| AskQuestionCard | `/api/QA` | POST | Submit question, receive stream + file references |
-| CodeReferences | `/api/source-code` | GET `?projectId&filePath` | Fetch reconstructed source code |
+| AskQuestionCard | `/api/Q&A` | POST | Submit question, receive stream + file references |
+| AskQuestionCard | `/api/QuesSave` | POST | Save question, answer, and file references to PostgreSQL |
+| Q&A Page (`/QA`) | `/api/QuesSave` | GET `?projectId` | Fetch saved questions for the selected project |
+| CodeReferences | `/api/References_code` | GET `?projectId&filePath` | Fetch reconstructed source code |
 
 ---
 
@@ -482,7 +488,7 @@ User submits form → onSubmit()
     ↓
 setLoading(true), setOpen(true), setAnswer(""), setFilesReferences([])
     ↓
-fetch POST /api/QA { question, projectId }
+fetch POST /api/Q&A { question, projectId }
     ↓
 Response arrives (header first)
     ↓
@@ -557,7 +563,8 @@ reset() → form cleared
 | Q&A Dialog | ✅ Implemented | Styled markdown answer |
 | Commit Log | ✅ Implemented | Timeline with AI summaries |
 | Create Project page | ✅ Implemented | Form with optional token |
-| QA page (`/QA`) | 🟡 Placeholder | Exists but minimal content |
+| QA page (`/QA`) | ✅ Implemented | AskQuestionCard + saved questions list + slide-over `Sheet` with Markdown answer, `CodeReferences`, and auto scroll-to-top |
+| Save Answer feature | ✅ Implemented | Persists Q&A pairs + file references to `Question` table via `/api/QuesSave` |
 | Markdown rendering | ✅ Implemented | Used in Q&A Dialog |
 | File reference panel | ✅ Implemented | Tabs showing reconstructed source code |
 | Credits display | ⚪ Not implemented | Planned |
@@ -583,7 +590,6 @@ reset() → form cleared
 
 ### Longer-Term
 
-- **Conversation history:** Save Q&A conversations per project.
 - **Multi-project Q&A:** Ask questions across multiple linked repositories.
 - **Project settings:** Manage linked GitHub token, rename project, delete project.
 - **Responsive mobile improvements:** Full mobile-first layout review.

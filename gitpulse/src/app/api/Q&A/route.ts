@@ -2,7 +2,7 @@ import { askQuestionWithContext } from '@/lib/gemini';
 import { NextResponse } from 'next/server';
 
 /**
- * POST /api/QA
+ * POST /api/Q&A
  *
  * Thin HTTP controller for the GitPulse RAG Q&A flow.
  *
@@ -70,7 +70,7 @@ export async function POST(req: Request) {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'An error occurred while processing your question.';
-    console.error('[POST /api/QA] Error:', message);
+    console.error('[POST /api/Q&A] Error:', message);
 
     return NextResponse.json(
       { error: message },

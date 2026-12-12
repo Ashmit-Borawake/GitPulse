@@ -26,7 +26,7 @@ export async function GET(request: Request) {
             );
         }
 
-        // Verify the project belongs to the authenticated user
+        // Step 1: Verify the project belongs to the authenticated user
         const membership = await db.userToProject.findUnique({
             where: {
                 userId_projectId: {
@@ -43,8 +43,16 @@ export async function GET(request: Request) {
             );
         }
 
+        /**
+         * Step 2: Poll New Commits in Background
+         *
+         * Trigger a sync with GitHub to fetch and summarize any new commits.
+         * We intentionally do NOT await this so the endpoint responds immediately
+         * with cached database commits; errors are logged without failing the request.
+         */
         pollCommits(projectId).then().catch(console.error);
 
+        // Step 3: Fetch stored commits ordered from newest to oldest
         const commits = await db.commit.findMany({
             where: { projectId },
             orderBy: { commitDate: 'desc' },

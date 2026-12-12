@@ -135,11 +135,11 @@ Auth: Better Auth (wraps Next.js API routes)
 **Data flow for RAG Q&A:**
 
 1. User submits a question on the Q&A page.
-2. `POST /api/QA` embeds the question via Gemini.
+2. `POST /api/Q&A` embeds the question via Gemini.
 3. pgvector performs a cosine-similarity search over `SourceCodeEmbedding` rows for the active project.
 4. Top-K relevant chunks are retrieved and injected into a Gemini prompt.
 5. Gemini generates an answer grounded in the retrieved code.
-6. The question + answer is saved to `Question` in Postgres.
+6. When the user clicks "Save Answer", `POST /api/QuesSave` persists the question, answer, and file references to `Question` in Postgres (viewable later on `/QA`).
 
 ---
 
@@ -237,6 +237,7 @@ model Project {
   userToProjects       UserToProject[]
   commits              Commit[]
   sourceCodeEmbeddings SourceCodeEmbedding[]
+  questions            Question[]
 }
 
 model UserToProject {
@@ -290,6 +291,22 @@ model SourceCodeEmbedding {
 
   @@index([projectId])
 }
+
+model Question {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  question        String
+  answer          String
+  filesReferences Json?
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id])
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+}
 ```
 
 ---
@@ -303,8 +320,9 @@ model SourceCodeEmbedding {
 | `/api/auth/[...all]` | POST/GET | Better Auth handler. |
 | `/api/project` | POST/GET | Create project + background index / List projects. |
 | `/api/commits` | GET | Fetch commits for a project. |
-| `/api/QA` | POST | Embed query → pgvector search → stream Gemini answer + file refs. |
-| `/api/source-code` | GET | Fetch reconstructed source code chunks. |
+| `/api/Q&A` | POST | Embed query → pgvector search → stream Gemini answer + file refs. |
+| `/api/QuesSave` | GET/POST | List saved Q&A history for a project / Persist a question + answer pair. |
+| `/api/References_code` | GET | Fetch reconstructed source code chunks. |
 
 > **To be completed in the future.** Procedures for PR Intelligence and Issue Intelligence are defined when Workspace module is implemented.
 

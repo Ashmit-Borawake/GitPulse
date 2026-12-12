@@ -4,7 +4,7 @@ import { db } from '@/server/db';
 import type { InputJsonValue } from '@prisma/client/runtime/library';
 
 /**
- * GET /api/QASave?projectId=<string>
+ * GET /api/QuesSave?projectId=<string>
  *
  * Fetches all saved questions for a project, including author details,
  * ordered newest-first.
@@ -73,7 +73,7 @@ export async function GET(request: Request) {
             { status: 200 },
         );
     } catch (error) {
-        console.error('[QASave] Failed to fetch questions:', error);
+        console.error('[QuesSave] Failed to fetch questions:', error);
 
         return NextResponse.json(
             { error: 'Failed to fetch questions.' },
@@ -83,7 +83,7 @@ export async function GET(request: Request) {
 }
 
 /**
- * POST /api/QASave
+ * POST /api/QuesSave
  *
  * Persists a generated question + answer pair to the database.
  *
@@ -207,7 +207,7 @@ export async function POST(request: Request) {
         });
 
         console.log(
-            `[QASave] Saved question ${savedQuestion.id} for project ${projectId.trim()} by user ${session.user.id}`,
+            `[QuesSave] Saved question ${savedQuestion.id} for project ${projectId.trim()} by user ${session.user.id}`,
         );
 
         return NextResponse.json(
@@ -219,7 +219,7 @@ export async function POST(request: Request) {
             { status: 201 },
         );
     } catch (error) {
-        console.error('[QASave] Failed to save answer:', error);
+        console.error('[QuesSave] Failed to save answer:', error);
 
         return NextResponse.json(
             { error: 'Failed to save answer.' },

@@ -31,6 +31,21 @@ type SavedQuestion = {
 export default function QAPage() {
   const { projectId } = useProject();
   const [questionIndex, setQuestionIndex] = React.useState(0);
+  const [open, setOpen] = React.useState(false);
+  const sheetContentRef = React.useRef<HTMLDivElement>(null);
+
+  //auto scroll sheet answer to top
+  React.useEffect(() => {
+    if (!open) return;
+    const resetScroll = () => {
+      if (sheetContentRef.current) {
+        sheetContentRef.current.scrollTop = 0;
+      }
+    };
+    resetScroll();
+    const frame = requestAnimationFrame(resetScroll);
+    return () => cancelAnimationFrame(frame);
+  }, [open, questionIndex]);
 
   const { data: questions, isLoading } = useQuery({
     queryKey: ["questions", projectId],
@@ -50,7 +65,7 @@ export default function QAPage() {
   const question = questions?.[questionIndex];
 
   return (
-    <Sheet>
+    <Sheet open={open} onOpenChange={setOpen}>
       <AskQuestionCard />
       <div className="h-4" />
       <h1 className="text-xl font-semibold">Saved Questions</h1>
@@ -58,13 +73,13 @@ export default function QAPage() {
 
       <div className="flex flex-col gap-2">
         {isLoading && (
-          <p className="text-sm text-muted-foreground">
+          <p className="text-muted-foreground text-sm">
             Loading saved questions…
           </p>
         )}
 
         {!isLoading && (!questions || questions.length === 0) && (
-          <p className="text-sm text-muted-foreground">
+          <p className="text-muted-foreground text-sm">
             No saved questions yet. Ask a question above and click &ldquo;Save
             Answer&rdquo; to see it here.
           </p>
@@ -74,31 +89,32 @@ export default function QAPage() {
           <React.Fragment key={q.id}>
             <SheetTrigger
               onClick={() => setQuestionIndex(index)}
-              className="w-full text-left cursor-pointer"
+              className="w-full cursor-pointer text-left"
             >
-              <div className="flex items-center gap-4 bg-white rounded-lg p-4 shadow border">
+              <div className="flex items-center gap-4 rounded-lg border bg-white p-4 shadow">
                 {q.user?.image ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    className="rounded-full h-[30px] w-[30px] object-cover shrink-0"
+                    className="h-[30px] w-[30px] shrink-0 rounded-full object-cover"
                     height={30}
                     width={30}
                     src={q.user.image}
                     alt={q.user.name ?? "User"}
                   />
                 ) : (
-                  <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground text-xs font-semibold">
+                  <div className="bg-primary text-primary-foreground flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full text-xs font-semibold">
                     {q.user?.name?.[0]?.toUpperCase() ?? "U"}
                   </div>
                 )}
 
-                <div className="text-left flex flex-col min-w-0">
+                <div className="flex min-w-0 flex-col text-left">
                   <div className="flex items-center gap-2">
-                    <p className="text-gray-700 line-clamp-1 text-lg font-medium">
+                    <p className="line-clamp-1 text-lg font-medium text-gray-700">
                       {q.question}
                     </p>
-                    <span className="text-xs text-gray-400 whitespace-nowrap">
-                      {new Date(q.createdAt).toLocaleDateString()}{" , "}
+                    <span className="text-xs whitespace-nowrap text-gray-400">
+                      {new Date(q.createdAt).toLocaleDateString()}
+                      {" , "}
                       {new Date(q.createdAt).toLocaleTimeString([], {
                         hour: "2-digit",
                         minute: "2-digit",
@@ -106,7 +122,7 @@ export default function QAPage() {
                       })}
                     </span>
                   </div>
-                  <p className="text-gray-500 line-clamp-1 text-sm">
+                  <p className="line-clamp-1 text-sm text-gray-500">
                     {q.answer}
                   </p>
                 </div>
@@ -117,7 +133,12 @@ export default function QAPage() {
       </div>
 
       {question && (
-        <SheetContent className="w-full sm:w-[50vw] sm:max-w-[50vw] data-[side=right]:sm:max-w-[50vw] overflow-y-auto">
+        <SheetContent
+          ref={sheetContentRef}
+          initialFocus={sheetContentRef}
+          tabIndex={-1}
+          className="w-full overflow-y-auto outline-none sm:w-[50vw] sm:max-w-[50vw] data-[side=right]:sm:max-w-[50vw]"
+        >
           <SheetHeader>
             <SheetTitle>{question.question}</SheetTitle>
             <div data-color-mode="light" className="mt-2">

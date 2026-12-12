@@ -67,11 +67,11 @@ GitPulse/                          ← Monorepo root
     │   │   ├── (protected)/       ← Protected area layout group
     │   │   │   ├── layout.tsx     ← Dashboard layout (AppSidebar + Topbar) + Session check
     │   │   │   ├── QA/
-    │   │   │   │   └── page.tsx   ← QA Page placeholder
+    │   │   │   │   └── page.tsx   ← Q&A page: AskQuestionCard + saved questions list + slide-over Sheet viewer
     │   │   │   ├── dashboard/
     │   │   │   │   ├── page.tsx              ← Dashboard main page
     │   │   │   │   ├── commit-log.tsx        ← UI component displaying AI summarized commits
-    │   │   │   │   ├── ask-question-card.tsx ← Q&A card: POSTs to /api/QA, reads X-File-References
+    │   │   │   │   ├── ask-question-card.tsx ← Q&A card: POSTs to /api/Q&A, reads X-File-References
     │   │   │   │   │                            header synchronously, streams answer body via
     │   │   │   │   │                            getReader()/TextDecoder; opens Dialog on submit
     │   │   │   │   └── code-references.tsx   ← Component to display file references using Tabs
@@ -83,9 +83,10 @@ GitPulse/                          ← Monorepo root
     │   │       ├── project/route.ts        ← Project creation (POST) + listing (GET); triggers
     │   │       │                              pollCommits synchronously + indexGithubRepo in background
     │   │       ├── commits/route.ts        ← GET ?projectId — lists commits with ownership check
-    │   │       ├── QA/route.ts             ← RAG Q&A API: validates request, calls gemini.ts,
+    │   │       ├── Q&A/route.ts            ← RAG Q&A API: validates request, calls gemini.ts,
     │   │       │                              returns streaming Response + X-File-References header
-    │   │       └── source-code/route.ts    ← GET ?projectId & filePath — reconstructs full file from embedding chunks
+    │   │       ├── QuesSave/route.ts       ← GET ?projectId & POST — fetches/persists saved Q&A pairs
+    │   │       └── References_code/route.ts ← GET ?projectId & filePath — reconstructs full file from embedding chunks
     │   │
     │   ├── components/
     │   │   ├── appsidebar.tsx     ← Dashboard Sidebar component
@@ -173,13 +174,14 @@ Next.js **App Router** directory. Every folder with a `page.tsx` inside it becom
 | `app/` root | `/` | Placeholder page |
 | `app/auth/login/` | `/auth/login` | ✅ Fully functional (Email + OAuth) |
 | `app/auth/signup/` | `/auth/signup` | ✅ Fully functional (Email + password) |
-| `app/(protected)/` | `/QA`, `/create-project` | ✅ Protected layout group with Sidebar |
+| `app/(protected)/` | `/QA`, `/create-project` | ✅ Protected layout group with Sidebar (`/QA` shows AskQuestionCard + saved Q&A Sheet) |
 | `app/(protected)/dashboard/` | `/dashboard` | ✅ Dashboard with Commit Log + Ask Question card |
 | `app/api/auth/[...all]/` | `/api/auth/*` | ✅ Better Auth API handler active |
 | `app/api/project/` | `/api/project` | ✅ POST: create project + sync commits + background RAG indexing; GET: list user projects |
 | `app/api/commits/` | `/api/commits` | ✅ GET ?projectId — lists commits with membership ownership check |
-| `app/api/QA/` | `/api/QA` | ✅ RAG Q&A API — validates request, calls `gemini.ts`, returns streaming text body + `X-File-References` header |
-| `app/api/source-code/` | `/api/source-code` | ✅ GET ?projectId & filePath — returns reconstructed file from chunks |
+| `app/api/Q&A/` | `/api/Q&A` | ✅ RAG Q&A API — validates request, calls `gemini.ts`, returns streaming text body + `X-File-References` header |
+| `app/api/QuesSave/` | `/api/QuesSave` | ✅ GET ?projectId & POST — fetches and saves Q&A pairs + file references with membership & duplicate checks |
+| `app/api/References_code/` | `/api/References_code` | ✅ GET ?projectId & filePath — returns reconstructed file from chunks |
 
 ---
 
@@ -245,7 +247,8 @@ Contains `globals.css` — the single global stylesheet. This is where Tailwind 
 | `src/app/(protected)/layout.tsx` | Protected dashboard layout containing Sidebar and Session check. |
 | `src/components/providers.tsx` | TanStack React Query global provider wrapper. |
 | `src/app/(protected)/create-project/page.tsx` | UI for creating a new project with form integration. |
-| `src/app/(protected)/dashboard/ask-question-card.tsx` | Q&A card: POSTs to `/api/QA`, reads `X-File-References` header synchronously, then streams body via `getReader()`/`TextDecoder`. Opens Dialog on submit. Toasts for loading/success/error. |
+| `src/app/(protected)/QA/page.tsx` | Q&A page: renders `AskQuestionCard`, fetches saved questions via React Query (`['questions', projectId]`), and opens a right-side `Sheet` (auto-scrolled to top) with Markdown answer + `CodeReferences`. |
+| `src/app/(protected)/dashboard/ask-question-card.tsx` | Q&A card: POSTs to `/api/Q&A`, reads `X-File-References` header synchronously, streams body via `getReader()`/`TextDecoder`, and lets users save answers via `Save Answer` (`POST /api/QuesSave`). |
 | `src/app/api/auth/[...all]/route.ts` | The Better Auth API route handler. Automatically manages all auth requests. |
 | `src/app/api/project/route.ts` | POST: creates project, triggers `pollCommits` synchronously, kicks off `indexGithubRepo` in background. GET: lists user's projects. |
 | `src/app/api/commits/route.ts` | GET `?projectId` — verifies project membership, optionally polls new commits, returns sorted commit list. |
@@ -296,7 +299,7 @@ Browser / Client
        ├── Ask Question (dashboard/ask-question-card.tsx)
        │       │
        │       ▼ POST { question, projectId }
-       │   Q&A API (src/app/api/QA/route.ts)
+       │   Q&A API (src/app/api/Q&A/route.ts)
        │       │ validate → askQuestionWithContext()
        │       │
        │       ▼ (gemini.ts)
@@ -425,9 +428,10 @@ The following environment variables are used at runtime. Variables marked ✅ ar
 3. **Repository Vector Search (RAG)** — ✅ `indexGithubRepo` using LangChain to chunk and embed source code into `SourceCodeEmbedding` via pgvector.
 4. **Gemini Embedding Key Rotation** — ✅ **6-key** (`GEMINI_API_KEY_1`–`GEMINI_API_KEY_6`) round-robin embedding pool in `gemini.ts` eliminating 429 TPM quota errors on large repos. Refined `isRateLimitError()` distinguishes genuine quota 429s from auth failures and policy violations. A **separate 6-key Generative Pool** with `executeWithGenerationFailover()` protects commit summarization and Q&A streaming with round-robin load balancing, 429 failover, 1-hour smart cooldowns, and 503 exponential backoff.
 5. **File Filtering System** — ✅ Hybrid 6-rule `shouldIndexFile()` in `github-loader.ts`: extension allowlist (`KNOWN_SOURCE_EXTENSIONS`), binary blocklist (`KNOWN_BINARY_EXTENSIONS`), JSON special-casing (`INDEXABLE_JSON_FILENAMES`), asset-path segment exclusion, and binary-detection heuristic for unknown extensions.
-6. **Q&A Backend (RAG retrieval + streaming)** — ✅ `POST /api/QA` validates request, calls `askQuestionWithContext()` in `gemini.ts`, which embeds the query, retrieves top-10 source-code chunks from pgvector, builds a grounded context, and streams the `gemini-3.6-flash` answer as a native `ReadableStream`. File references are returned in the `X-File-References` response header.
-7. **Ask Question UI (Frontend card)** — ✅ `ask-question-card.tsx` sends question + projectId to `/api/QA`, reads `X-File-References` header, consumes the streaming body via `getReader()` / `TextDecoder`, and stores the answer in state. Dialog opens on submit. Toasts show loading / success / error feedback.
+6. **Q&A Backend (RAG retrieval + streaming)** — ✅ `POST /api/Q&A` validates request, calls `askQuestionWithContext()` in `gemini.ts`, which embeds the query, retrieves top-10 source-code chunks from pgvector, builds a grounded context, and streams the `gemini-3.6-flash` answer as a native `ReadableStream`. File references are returned in the `X-File-References` response header.
+7. **Ask Question UI (Frontend card)** — ✅ `ask-question-card.tsx` sends question + projectId to `/api/Q&A`, reads `X-File-References` header, consumes the streaming body via `getReader()` / `TextDecoder`, and stores the answer in state. Dialog opens on submit. Toasts show loading / success / error feedback.
 8. **Pipeline Logging** — ✅ Detailed `[GitHub Loader]`, `[Filter]`, `[Chunking]`, `[Embedding]`, `[Database]`, `[API QA]`, `[Gemini Q&A]` console logs throughout the entire pipeline. Prisma query logs silenced to reduce noise.
 9. **Q&A Answer Display** — ✅ Render the streamed `answer` inside the Dialog with Markdown rendering. Display retrieved `filesReferences` as a file-reference panel using Tabs to fetch and show source code.
-10. **Credits System** — `User.credits` field is in the schema (default 150); deduction logic and UI display not yet implemented.
-11. **Dashboard Overview UI** — Expand dashboard data sections (Commit log and Ask Question card are complete; more sections to follow).
+10. **Saved Q&A History & `/QA` Page** — ✅ Added the `Question` Prisma model, `GET/POST /api/QuesSave` with membership & duplicate checks, the **Save Answer** button in `AskQuestionCard`, `useRefetch()` invalidating `['questions']`, and `/QA` displaying saved questions in a right-side `Sheet` (with auto scroll-to-top).
+11. **Credits System** — `User.credits` field is in the schema (default 150); deduction logic and UI display not yet implemented.
+12. **Dashboard Overview UI** — Expand dashboard data sections (Commit log and Ask Question card are complete; more sections to follow).

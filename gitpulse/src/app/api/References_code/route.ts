@@ -3,7 +3,7 @@ import { auth } from '@/lib/auth';
 import { db } from '@/server/db';
 
 /**
- * GET /api/source-code?projectId=<id>&filePath=<path>
+ * GET /api/References_code?projectId=<id>&filePath=<path>
  *
  * Returns indexed source-code for a specific file within a project.
  * Requires a valid session and verified project membership — same auth
