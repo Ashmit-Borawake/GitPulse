@@ -46,7 +46,8 @@ It does **not** cover backend internals — that is `04_BACKEND_AND_RAG.md`.
 | `/create-project` | `src/app/(protected)/create-project/page.tsx` | Protected | Link a new GitHub repository | ✅ Implemented |
 | `/QA` | `src/app/(protected)/QA/page.tsx` | Protected | Ask questions + browse saved Q&A history in a slide-over sheet | ✅ Implemented |
 | `/api/auth/[...all]` | `src/app/api/auth/[...all]/route.ts` | — | Better Auth API handler | ✅ Implemented |
-| `/api/project` | `src/app/api/project/route.ts` | Auth required | Create/list projects | ✅ Implemented |
+| `/api/project` | `src/app/api/project/route.ts` | Auth required | Create/list/archive projects (`POST`, `GET`, `PATCH`) | ✅ Implemented |
+| `/api/project/status` | `src/app/api/project/status/route.ts` | Auth required | Live indexing & commit sync status (`GET`) | ✅ Implemented |
 | `/api/commits` | `src/app/api/commits/route.ts` | Auth required | Fetch commits for a project | ✅ Implemented |
 | `/api/Q&A` | `src/app/api/Q&A/route.ts` | Auth not checked (projectId validates scope) | RAG Q&A streaming endpoint | ✅ Implemented |
 | `/api/QuesSave` | `src/app/api/QuesSave/route.ts` | Auth required | Fetch saved questions (GET) / Save Q&A pair (POST) | ✅ Implemented |
@@ -180,7 +181,8 @@ DashboardPage
 
 - If `project` is null (no project selected), the banner URL is empty and Ask Question is non-functional (guards `if (!project?.id) return`).
 - Dashboard is client-rendered with no SSR data fetching — all data comes from React Query hooks.
-- Several components are commented out (TeamMembers, InviteButton, ArchiveButton, WorkSpaceCard) — not yet implemented.
+- `ArchiveButton` (`src/app/(protected)/dashboard/archive-button.tsx`) is implemented in the top-right header controls, allowing users to soft-delete/archive a project via `PATCH /api/project` with confirmation.
+- `TeamMembers`, `InviteButton`, and `WorkspaceCard` remain commented out / not yet implemented.
 
 ---
 
@@ -203,6 +205,12 @@ This is the primary implemented AI interaction feature.
 | `filesReferences` | `{ fileName, filePath, chunkIndex, similarity }[]` | Parsed file references from response header |
 | `saving` | `boolean` | Whether a Save Answer request is in flight |
 | `saved` | `boolean` | Whether the current answer has already been saved |
+
+### Key Enhancements (Live Lock, Abort & Quota Handling)
+
+- **Indexing Lock Overlay:** `AskQuestionCard` polls `GET /api/project/status?projectId=...` every 1.5s and locks the Q&A form behind a progress-ring overlay (`loading_repo`, `chunking`, `embedding`, `saving`) until `indexing.stage === "ready"`.
+- **Request Cancellation:** Uses an `AbortController` (`req.signal`) so closing or cancelling an in-flight Q&A request aborts the Gemini stream cleanly.
+- **Quota Error State:** Displays a structured `answerError` card when `/api/Q&A` returns `429` (`QUOTA_EXHAUSTED`).
 
 ### Submission Flow — Step by Step
 
@@ -298,13 +306,11 @@ setIsLoading(true) → button disabled + "Creating..." text
 axios.post("/api/project", { projectName, repoUrl, githubToken })
     ↓
 await refetch()         ← invalidates React Query cache → sidebar refreshes
+setProjectId(res.data.project.id)
 toast.success("Project created successfully")
     ↓
-if (res.data.commitSyncError)
-    → toast.warning(commitSyncError, { duration: 6000 })
-    (project still saved; commits may be unavailable)
-    ↓
 reset()                 ← clears the form
+router.push("/dashboard")
     ↓
 catch (error):
     parse error body if AxiosError
@@ -315,9 +321,8 @@ finally:
 
 ### Important Behaviors
 
-- Project creation succeeds even if commit synchronization fails (graceful error handling in the API).
-- A `commitSyncError` warning toast appears when the API returns it (e.g., GitHub rate limit or private repo without token).
-- There is no navigation redirect after creation — the form resets in place. The sidebar updates via React Query refetch.
+- Both `pollCommits` and `indexGithubRepo` run asynchronously in the background after project creation; the dashboard polls `/api/project/status` for live commit sync and indexing progress.
+- Automatically selects the newly created project (`setProjectId`) and navigates to `/dashboard`.
 - Empty string GitHub token is treated as `undefined` server-side.
 
 ---
@@ -510,12 +515,12 @@ User fills Create Project form
     ↓
 handleSubmit → axios.post("/api/project", data)
     ↓
-API returns 201 { success, project, commitSyncError? }
+API returns 201 { success, project }
     ↓
 refetch() → invalidates useProject query → sidebar refreshes
+setProjectId(project.id) → router.push("/dashboard")
     ↓
 toast.success()
-if commitSyncError → toast.warning(message)
     ↓
 reset() → form cleared
 ```
@@ -529,8 +534,8 @@ reset() → form cleared
 | Component | Loading Behavior |
 |---|---|
 | Create Project form | Button disabled + text "Creating..." |
-| CommitLog | `<p>Loading commits...</p>` text |
-| AskQuestionCard | `toast.loading("GitPulse is thinking…")` — persisted during stream |
+| CommitLog | Spinner + "Loading commits..." while syncing |
+| AskQuestionCard | Progress-ring lock overlay during indexing; `toast.loading("GitPulse is thinking…")` during stream |
 | Sidebar project list | React Query loading state (no explicit skeleton currently) |
 
 ### Error Handling
@@ -540,12 +545,11 @@ reset() → form cleared
 | Login failure | Inline error message from Better Auth |
 | Signup failure | Inline error message |
 | Project creation API error | `toast.error(message)` from error response body |
-| GitHub rate limit on commit sync | `commitSyncError` returned in 201 response → `toast.warning()` |
-| Q&A: non-OK response | Parse error body → `toast.error(message)`, Dialog closes |
+| Commit sync failure | `CommitLog` reads `/api/project/status` and displays formatted error + Retry button |
+| Q&A: non-OK / 429 quota response | Displays `answerError` in Dialog or `toast.error(message)` |
 | Q&A: stream missing body | `throw new Error("No response body")` → `toast.error` |
 | Q&A: header parse failure | Caught silently → `setFilesReferences([])` fallback |
 | Q&A: general error | `toast.error(message)`, `setOpen(false)` |
-| Commit fetch failure | React Query error state (no explicit UI for this currently) |
 
 ---
 
@@ -570,7 +574,7 @@ reset() → form cleared
 | Credits display | ⚪ Not implemented | Planned |
 | Team members | ⚪ Not implemented | Component commented out |
 | Invite button | ⚪ Not implemented | Component commented out |
-| Archive project | ⚪ Not implemented | Component commented out |
+| Archive project | ✅ Implemented | `archive-button.tsx` + `PATCH /api/project` soft-delete (`deletedAt`) |
 | Workspace card | ⚪ Not implemented | Component commented out |
 
 ---

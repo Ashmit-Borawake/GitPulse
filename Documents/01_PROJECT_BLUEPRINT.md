@@ -318,9 +318,10 @@ model Question {
 | Route | Method | Description |
 |---|---|---|
 | `/api/auth/[...all]` | POST/GET | Better Auth handler. |
-| `/api/project` | POST/GET | Create project + background index / List projects. |
+| `/api/project` | POST/GET/PATCH | Create project + background commit sync & indexing / List active projects / Archive project (`deletedAt`). |
+| `/api/project/status` | GET | Live repository indexing & commit sync status (with DB fallback). |
 | `/api/commits` | GET | Fetch commits for a project. |
-| `/api/Q&A` | POST | Embed query → pgvector search → stream Gemini answer + file refs. |
+| `/api/Q&A` | POST | Embed query → pgvector search → stream Gemini answer (with abort & 429 quota handling) + file refs. |
 | `/api/QuesSave` | GET/POST | List saved Q&A history for a project / Persist a question + answer pair. |
 | `/api/References_code` | GET | Fetch reconstructed source code chunks. |
 

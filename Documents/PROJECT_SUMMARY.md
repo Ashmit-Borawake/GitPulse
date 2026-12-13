@@ -8,8 +8,9 @@ When joining a new project or reviewing a large codebase, developers often strug
 
 ## 3. Core Features
 * **GitHub Repository Analysis:** Connect any public (or private) GitHub repository to start analyzing its contents immediately.
-* **Commit Summaries:** Automatically fetches and explains recent commits in simple English, helping developers understand the progress and changes over time.
-* **Repository Indexing:** Intelligently reads and processes the entire codebase, automatically ignoring unnecessary build files and dependencies.
+* **Commit Summaries:** Automatically fetches recent commits via Octokit, filters out lockfiles/generated assets from diffs, allocates a 200K token budget using remaining-budget redistribution (with head/tail truncation for oversized diffs), and generates plain-English AI summaries via Gemini.
+* **Repository Indexing & Live Status:** Intelligently reads and processes the entire codebase (auto-detecting the repository's default branch), tracks live chunking/embedding/saving progress via `/api/project/status`, and locks Q&A behind a progress ring until indexing completes.
+* **Project Archiving:** Soft-deletes projects (`deletedAt`) from the dashboard via `PATCH /api/project` while preserving database history.
 * **AI-Powered Code Understanding:** Provides human-readable summaries of complex code files to make them easier to grasp.
 * **RAG-based Q&A:** Allows developers to chat directly with their codebase. You can ask specific questions like "How does the authentication work?" and get accurate, streamed answers grounded directly on the project's actual source code — not Gemini's general knowledge.
 * **Saved Q&A History (`/QA`):** Users can save any generated Q&A response (including its file references) to PostgreSQL via `/api/QuesSave` and browse all saved questions on the `/QA` page, opening each answer and its referenced code tabs in a slide-over sheet.

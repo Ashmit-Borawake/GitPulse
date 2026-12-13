@@ -75,9 +75,10 @@ Authentication / Authorization
 Database Logic (src/server/db.ts)
     ↓ Business logic delegation
 src/lib/
-    ├── github.ts         ← Commit fetching, diff retrieval, pollCommits
-    ├── github-loader.ts  ← Repo loading, filtering, chunking, embedding orchestration
-    └── gemini.ts         ← Embedding pool, generation pool, RAG retrieval, streaming
+    ├── github.ts         ← Commit fetching, Octokit diff retrieval, pollCommits
+    ├── github-loader.ts  ← Repo loading (default branch detection), filtering, chunking, embedding
+    ├── gemini.ts         ← Embedding pool, generation pool, diff budgeting, RAG retrieval, streaming
+    └── project-status.ts ← In-memory indexing & commit sync runtime status + error formatting
     ↓ External API calls
 External Services
     ├── GitHub REST API (via Octokit + fetch)
@@ -132,24 +133,22 @@ No custom logic — routes directly to the Better Auth handler.
 **Processing Steps:**
 1. Create `Project` record in DB with `name`, `githubUrl`, `githubToken`
 2. Create `UserToProject` junction record linking the session user to the project
-3. Call `pollCommits(project.id, githubToken)` **synchronously** (awaited — errors caught gracefully)
-4. Start `indexGithubRepo(project.id, repoUrl, githubToken)` **asynchronously** (NOT awaited — `.catch()` logs errors)
+3. Initialize runtime tracking via `initProjectRuntimeStatus(project.id)`
+4. Start `pollCommits(project.id, githubToken)` **asynchronously** (NOT awaited — `.then()` marks commits `completed`, `.catch()` records formatted error in `project-status.ts`)
+5. Start `indexGithubRepo(project.id, repoUrl, githubToken)` **asynchronously** (NOT awaited — updates `project-status.ts` at each stage)
 
 **Response (201):**
 ```json
 {
   "success": true,
-  "project": { ...projectObject },
-  "commitSyncError": "optional string if commit sync failed"
+  "project": { ...projectObject }
 }
 ```
 
 **Error Handling:**
-- GitHub rate limit → `commitSyncError: "GitHub API rate limit reached..."`
-- Private repo without token → `commitSyncError: "Unable to access the GitHub repository..."`
-- Other commit errors → `commitSyncError: "We couldn't finish indexing..."`
-- Project still created even on commit sync failure
-- 500 only if the `db.project.create` itself fails
+- Background commit sync failures are stored in `project-status.ts` (`formatCommitSyncError()`) and surfaced via `GET /api/project/status`
+- Project creation still returns `201` immediately
+- `500` only if `db.project.create` itself fails
 
 ---
 
@@ -162,9 +161,36 @@ No custom logic — routes directly to the Better Auth handler.
 | Method | GET |
 | Auth | Required |
 
-Returns all `Project` records where the current user has a `UserToProject` membership. Filters by `userToProjects.some { userId: session.user.id }`.
+Returns all active (`deletedAt: null`) `Project` records where the current user has a `UserToProject` membership.
 
 **Response (200):** Array of `Project` objects.
+
+---
+
+### `PATCH /api/project` — Archive Project
+
+**File:** `src/app/api/project/route.ts`
+
+| Property | Value |
+|---|---|
+| Method | PATCH |
+| Auth | Required + `UserToProject` membership check |
+
+Soft-deletes a project by setting `deletedAt = new Date()` after verifying `projectId` and user membership (`403` if denied).
+
+---
+
+### `GET /api/project/status` — Live Indexing & Commit Sync Status
+
+**File:** `src/app/api/project/status/route.ts`
+
+| Property | Value |
+|---|---|
+| Method | GET |
+| Auth | Required + `UserToProject` membership check |
+| Query | `?projectId=<string>` |
+
+Returns `ProjectRuntimeStatus` (`indexing` stage/chunk counts/progressPercent and `commits` status/error) from `project-status.ts`, falling back to `db.sourceCodeEmbedding.count()` / `db.commit.count()` when not tracked in memory (e.g., after server restart).
 
 ---
 
@@ -182,7 +208,7 @@ Returns all `Project` records where the current user has a `UserToProject` membe
 1. Validate session → 401 if missing
 2. Validate `projectId` query param → 400 if missing
 3. Verify `UserToProject` membership → 403 if user has no access to the project
-4. Fire `pollCommits(projectId)` non-blocking (`.then().catch()`) — checks for new commits in background
+4. Fire `pollCommits(projectId)` non-blocking (`.then().catch()` updates `project-status.ts`) — checks for new commits in background
 5. Query `db.commit.findMany({ where: { projectId }, orderBy: { commitDate: 'desc' } })`
 
 **Response (200):** Array of `Commit` objects ordered newest-first.
@@ -242,7 +268,7 @@ Returns all `Project` records where the current user has a `UserToProject` membe
 
 **Processing:**
 1. Parse and validate body
-2. Call `askQuestionWithContext(question.trim(), projectId.trim())`
+2. Call `askQuestionWithContext(question.trim(), projectId.trim(), req.signal)`
 3. Returns `{ stream: ReadableStream<Uint8Array>, filesReferences: FileReference[] }`
 
 **Response (200):**
@@ -255,10 +281,9 @@ Headers:
 
 `filesReferences` contains only metadata — `fileName`, `filePath`, `chunkIndex`, `similarity`. No `sourceCode`.
 
-**Error (500):** If `askQuestionWithContext` throws before streaming starts (e.g., all keys unavailable):
-```json
-{ "error": "An error occurred while processing your question." }
-```
+**Error (429 / 500):**
+- If all Gemini generation keys are quota-exhausted (`isGeminiQuotaExhaustedError(err)`), returns HTTP `429` with `{ "error": "API quota/usage for today is finished. Please try again tomorrow.", "code": "QUOTA_EXHAUSTED" }`.
+- Other pre-stream errors return HTTP `500` `{ "error": message }`.
 If an error occurs mid-stream, the stream gracefully enqueues an error message and closes, preventing server crashes.
 
 ---
@@ -401,7 +426,7 @@ Relations: `userToProjects`, `commits`, `sourceCodeEmbeddings`
 
 `githubToken` is optional — provided by user for private repos or higher API rate limits. Stored in plaintext in the DB (not encrypted at rest by application layer).
 
-`deletedAt` is present in the schema (`DateTime?`) but **soft-delete logic is not implemented** — no queries currently filter by `deletedAt`. The field exists for future use.
+`deletedAt` is used for soft-delete archiving: `PATCH /api/project` sets `deletedAt = new Date()`, and `GET /api/project` filters by `deletedAt: null`.
 
 
 #### `UserToProject`
@@ -497,14 +522,17 @@ return commitHashes.filter(c => !processedHashes.has(c.commitHash));
 
 ### `fetchCommitDiff(githubUrl, commitHash, githubToken?)`
 
-Fetches the raw `.diff` content for a single commit via:
-```
-GET ${githubUrl}/commit/${commitHash}.diff
-Accept: application/vnd.github.v3.diff
-Authorization: Bearer <token>  (if provided)
+Fetches the raw `.diff` content for a single commit via Octokit (supporting private repositories):
+```typescript
+octokit.rest.repos.getCommit({
+  owner,
+  repo,
+  ref: commitHash,
+  mediaType: { format: "diff" },
+})
 ```
 
-Returns the raw diff text. Throws on non-OK HTTP response.
+Returns the raw diff text (or `""` if non-string).
 
 ---
 
@@ -552,17 +580,15 @@ Errors during diff fetching are logged but don't abort the batch — `Promise.al
 ```
 1. Validate request body
 2. Create Project + UserToProject in DB (single Prisma call with nested write)
-3. SYNCHRONOUS: await pollCommits(project.id, githubToken)
-        Commits fetched, summarized, saved to DB before response
-        If pollCommits fails → error captured, stored as commitSyncError
-        Project is still created and returned
-4. ASYNCHRONOUS: indexGithubRepo(...).catch(console.error)
-        NOT awaited — runs in background
-        Response returned immediately after pollCommits completes
-5. Return 201 with project object (and optional commitSyncError)
+3. Initialize runtime status via initProjectRuntimeStatus(project.id)
+4. ASYNCHRONOUS: pollCommits(project.id, githubToken)
+        Runs in background; updates project-status.ts on completion or failure
+5. ASYNCHRONOUS: indexGithubRepo(project.id, repoUrl, githubToken)
+        Runs in background; updates project-status.ts through loading_repo → chunking → embedding → saving → ready
+6. Return 201 immediately with { success: true, project }
 ```
 
-**Critical detail:** `indexGithubRepo` is **fire-and-forget**. For a large repository, indexing may take several minutes. The API response is returned to the user long before indexing completes. The `/dashboard` is immediately accessible; Q&A only becomes useful once indexing finishes.
+**Critical detail:** Both `pollCommits` and `indexGithubRepo` are **fire-and-forget**. The user is navigated to `/dashboard` immediately, where `AskQuestionCard` and `CommitLog` poll `GET /api/project/status` for live progress.
 
 ---
 
@@ -575,7 +601,7 @@ Errors during diff fetching are logged but don't abort the batch — `Promise.al
 ### `loadGithubRepo(githubUrl, githubToken?)`
 
 Creates a `GithubRepoLoader` with:
-- `branch: "main"` — **hardcoded** to the `main` branch (no auto-detection of default branch)
+- `branch` — **auto-detected** via `octokit.rest.repos.get({ owner, repo })` (`repoInfo.default_branch`), falling back to `"main"` if detection fails
 - `recursive: true` — loads all files in all subdirectories
 - `unknown: "ignore"` — silently ignores unrecognized/binary files (not `"warn"` — prevents log noise)
 - `maxConcurrency: 5` — 5 concurrent requests to the GitHub API
@@ -1267,9 +1293,17 @@ type CommitInput = {
 };
 ```
 
+### Diff Filtering, Token Budgeting & Truncation (`prepareCommitsForSummarization`)
+
+Before calling Gemini, `aiSummariseCommits` prevents oversized diffs from exceeding the **250K TPM** limit using a **200,000-token** diff budget (`CHARS_PER_TOKEN = 2.5`, `MAX_DIFF_CHAR_BUDGET = 500_000`, leaving ~50K tokens of headroom):
+
+1. **File-Level Filtering (`filterCommitDiff` / `shouldIncludeDiffFile`):** Splits each diff on `diff --git ` headers and applies rules aligned with `github-loader.ts` (retains source/config/doc files and `DIFF_INDEXABLE_JSON_FILENAMES`; omits lockfiles, build/asset directories, binary files/patches, `.env*`, minified/source-map files, and non-config JSON, replacing them with `[Diff omitted for generated/lockfile: <filePath>]`). Commits with zero meaningful files remaining are skipped entirely.
+2. **Remaining-Budget Redistribution:** Estimates each commit's tokens (`length / 2.5`), sorts commits ascending by size, and allocates `Math.min(estimatedTokens, remainingBudget / (N - i))` so small commits are untouched and unused budget flows to larger commits.
+3. **Intelligent Truncation (`truncateDiffIntelligently`):** Oversized commits are trimmed to `maxChars` by keeping **60% from the start** and **40% from the end** (snapped to newline boundaries) with `[DIFF TRUNCATED: Some changes were omitted due to token budget]` in between.
+
 ### Processing
 
-All commit diffs are merged into a single text block:
+All prepared commit diffs are merged into a single text block:
 ```
 COMMIT: abc123
 DIFF:
@@ -1351,8 +1385,8 @@ Structured log prefixes used throughout the pipeline:
 | `question` > 2000 characters | `400` | Client must shorten |
 | Unauthenticated project request | `401 { error: "Unauthorized" }` | Client must login |
 | No project membership | `403 { error: "Project not found or access denied" }` | Client must check project ID |
-| GitHub API rate limit during project creation | `commitSyncError` in 201 response | User can retry later or add GitHub token |
-| Private repo without token | `commitSyncError` in 201 response | User must provide GitHub token |
+| GitHub API rate limit during project creation | `project-status.ts` records formatted error | Surfaced via `/api/project/status` in `CommitLog` with Retry |
+| Private repo without token | `project-status.ts` records access error | Surfaced via `/api/project/status` in `CommitLog` |
 | Commit diff fetch failure | Logged; that commit skipped; others proceed | Partial result saved |
 | Binary file detected | `shouldIndexFile()` returns false; skipped | No action needed |
 | Pathological file (>150 chunks) | `[Chunking] SKIPPED` logged; file not indexed | Add to explicit exclusion if needed |
@@ -1362,11 +1396,11 @@ Structured log prefixes used throughout the pipeline:
 | Generation 429 | 1-hour cooldown on key, advance to next | Transparent to caller |
 | Generation 503 | Exponential backoff (1s/2s/4s), then failover | Transparent if next key available |
 | Non-retryable Gemini error | Throw immediately, no key rotation | Error surfaces to API caller |
-| All generation keys unavailable | Throw descriptive error | HTTP 500 to client |
+| All generation keys unavailable | Throw descriptive error | HTTP 429 (`QUOTA_EXHAUSTED`) or 500 to client |
 | Stream creation fails | Caught in API try/catch → 500 | Toast error shown to user |
 | Active stream fails mid-way | `controller.error(err)` → stream terminated | Toast error; answer may be partial |
 | Header `X-File-References` parse failure | Caught silently; `filesReferences = []` | Graceful — answer still streams |
-| Commit summarization JSON parse failure | Throws; caught by route's pollCommits error handler | commitSyncError returned |
+| Commit summarization JSON parse failure | Throws; caught by background `pollCommits` handler | Error stored in `project-status.ts` |
 | DB insert failure | Logged; throws up to API handler | 500 response |
 
 ---
@@ -1389,7 +1423,7 @@ Structured log prefixes used throughout the pipeline:
 | **In-memory key state** | `generationKeyIndex`, `generationCooldowns`, and `embeddingKeyIndex` are in-memory module-level variables. Server restart resets them. |
 | **Multi-instance incompatibility** | In a multi-server deployment (e.g., multiple Vercel serverless instances), each instance has its own key cursor and cooldown state. Round-robin is not globally coordinated. |
 | **No incremental indexing** | Repositories are fully re-indexed from scratch — no diffing of changed files. |
-| **Synchronous commit sync** | `pollCommits` is awaited in `POST /api/project`. For repos with many new commits and large diffs, this adds latency to the project creation response. |
+| **Asynchronous commit sync** | `pollCommits` runs in the background after `POST /api/project` returns 201; status is tracked in `project-status.ts` and polled via `GET /api/project/status`. |
 | **Single similarity threshold** | `RETRIEVAL_SIMILARITY_THRESHOLD = 0.5` is hardcoded — cannot be tuned per project. |
 | **No re-ranking** | Retrieved chunks are ordered by cosine similarity only — no cross-encoder re-ranking for higher precision. |
 
@@ -1422,12 +1456,12 @@ Structured log prefixes used throughout the pipeline:
 | Session management | ✅ Implemented | PostgreSQL-backed sessions |
 | Project authorization | ✅ Implemented | UserToProject membership check |
 | Q&A authorization | 🟡 Partial | `projectId` scopes data; no explicit membership check |
-| Project CRUD | ✅ Implemented | Create + list; no update/delete yet |
+| Project CRUD | ✅ Implemented | Create + list + soft-delete archive (`PATCH /api/project`) |
 | GitHub commit fetching | ✅ Implemented | `getCommitHashes()` via Octokit |
 | Duplicate commit prevention | ✅ Implemented | Schema constraint + skipDuplicates |
 | Concurrent poll guard | ✅ Implemented | `inFlightPolls` Map |
-| Commit diff fetching | ✅ Implemented | Raw diff via fetch |
-| Commit AI summarization | ✅ Implemented | Gemini 3.6 Flash, batch |
+| Commit diff fetching | ✅ Implemented | Raw diff via Octokit `repos.getCommit` |
+| Commit AI summarization | ✅ Implemented | Gemini 3.6 Flash, batch + 200K diff budgeting/truncation |
 | Repository loading | ✅ Implemented | LangChain GithubRepoLoader |
 | Pass 1 file filtering | ✅ Implemented | GithubRepoLoader ignoreFiles/ignorePaths |
 | Pass 2 file filtering | ✅ Implemented | `shouldIndexFile()` 6-rule hybrid |
@@ -1487,22 +1521,22 @@ Better Auth session validated
     ↓
 db.project.create + db.userToProject.create (single Prisma write)
     ↓
-[SYNCHRONOUS] pollCommits(projectId)
+[ASYNCHRONOUS] pollCommits(projectId)
     ├── Octokit: getCommitHashes → top-10 commits
     ├── DB filter: filterUnprocessedCommits → new commits only
-    ├── GitHub fetch: fetchCommitDiff × N (Promise.allSettled)
-    ├── Gemini [Generation Pool]: aiSummariseCommits → JSON summaries
-    └── db.commit.createMany(skipDuplicates)
+    ├── Octokit fetch: fetchCommitDiff × N (Promise.allSettled)
+    ├── Gemini [Generation Pool]: filter + 200K budget + aiSummariseCommits → JSON summaries
+    └── db.commit.createMany(skipDuplicates) + updateCommitSyncStatus
     ↓
 [ASYNCHRONOUS - fire and forget] indexGithubRepo(projectId, repoUrl, token)
-    ├── LangChain GithubRepoLoader → Documents (with Pass 1 filtering)
+    ├── Auto-detect default_branch via Octokit → LangChain GithubRepoLoader (Pass 1)
     ├── shouldIndexFile() per document (Pass 2 filtering)
     ├── RecursiveCharacterTextSplitter → chunks (1500 chars, 150 overlap)
     ├── Pathological file guard (>150 chunks → skip)
     ├── Gemini [Embedding Pool]: generateEmbedding(batch of 50) → 768-d vectors
-    └── $executeRaw: INSERT INTO SourceCodeEmbedding ... ::vector
+    └── $executeRaw: INSERT INTO SourceCodeEmbedding ... ::vector + updateIndexingStatus
     ↓
-201 response returned (project live; indexing continues in background)
+201 response returned immediately (dashboard polls /api/project/status)
 ```
 
 ---
@@ -1554,7 +1588,7 @@ Dialog: streaming answer displayed live + file names listed
 ### COMMIT PROCESSING
 
 ```
-[Triggered by: POST /api/project (sync) OR GET /api/commits (async, background)]
+[Triggered by: POST /api/project (async) OR GET /api/commits (async, background)]
     ↓
 pollCommits(projectId, token?)
     ↓

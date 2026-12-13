@@ -70,18 +70,20 @@ GitPulse/                          ← Monorepo root
     │   │   │   │   └── page.tsx   ← Q&A page: AskQuestionCard + saved questions list + slide-over Sheet viewer
     │   │   │   ├── dashboard/
     │   │   │   │   ├── page.tsx              ← Dashboard main page
-    │   │   │   │   ├── commit-log.tsx        ← UI component displaying AI summarized commits
-    │   │   │   │   ├── ask-question-card.tsx ← Q&A card: POSTs to /api/Q&A, reads X-File-References
-    │   │   │   │   │                            header synchronously, streams answer body via
-    │   │   │   │   │                            getReader()/TextDecoder; opens Dialog on submit
+    │   │   │   │   ├── archive-button.tsx    ← Archive project button with confirmation dialog
+    │   │   │   │   ├── commit-log.tsx        ← UI component displaying AI summarized commits + sync status/retry
+    │   │   │   │   ├── ask-question-card.tsx ← Q&A card: locks behind indexing progress ring, POSTs to /api/Q&A
+    │   │   │   │   │                            with AbortController, streams answer, handles 429 quota errors
     │   │   │   │   └── code-references.tsx   ← Component to display file references using Tabs
     │   │   │   └── create-project/
     │   │   │       └── page.tsx   ← Create project UI form
     │   │   │
     │   │   └── api/
     │   │       ├── auth/[...all]/route.ts  ← Better Auth Next.js API handler
-    │   │       ├── project/route.ts        ← Project creation (POST) + listing (GET); triggers
-    │   │       │                              pollCommits synchronously + indexGithubRepo in background
+    │   │       ├── project/
+    │   │       │   ├── route.ts            ← Project creation (POST), listing (GET), archiving (PATCH);
+    │   │       │   │                          triggers pollCommits & indexGithubRepo in background
+    │   │       │   └── status/route.ts     ← GET ?projectId — live indexing & commit sync status
     │   │       ├── commits/route.ts        ← GET ?projectId — lists commits with ownership check
     │   │       ├── Q&A/route.ts            ← RAG Q&A API: validates request, calls gemini.ts,
     │   │       │                              returns streaming Response + X-File-References header
@@ -116,10 +118,11 @@ GitPulse/                          ← Monorepo root
     │   │   ├── utils.ts           ← cn() utility (clsx + tailwind-merge)
     │   │   ├── auth.ts            ← Better Auth server instance
     │   │   ├── auth-client.ts     ← Better Auth React client instance
-    │   │   ├── github.ts          ← Octokit integration for fetching un-processed repository commits
-    │   │   ├── github-loader.ts   ← LangChain document loader, hybrid file-filtering system,
-    │   │   │                        chunking, and RAG indexing orchestration
-    │   │   └── gemini.ts          ← Google GenAI integration (Commit summarization, Embeddings, RAG Q&A pipeline)
+    │   │   ├── github.ts          ← Octokit integration for fetching unprocessed commits & diffs
+    │   │   ├── github-loader.ts   ← LangChain document loader (with default branch detection),
+    │   │   │                        hybrid file-filtering, chunking, and RAG indexing orchestration
+    │   │   ├── project-status.ts  ← In-memory runtime status for indexing & commit sync + error formatters
+    │   │   └── gemini.ts          ← Google GenAI integration (diff budgeting/summarization, Embeddings, RAG Q&A)
     │   │
     │   ├── server/
     │   │   └── db.ts              ← Prisma client singleton
@@ -177,7 +180,8 @@ Next.js **App Router** directory. Every folder with a `page.tsx` inside it becom
 | `app/(protected)/` | `/QA`, `/create-project` | ✅ Protected layout group with Sidebar (`/QA` shows AskQuestionCard + saved Q&A Sheet) |
 | `app/(protected)/dashboard/` | `/dashboard` | ✅ Dashboard with Commit Log + Ask Question card |
 | `app/api/auth/[...all]/` | `/api/auth/*` | ✅ Better Auth API handler active |
-| `app/api/project/` | `/api/project` | ✅ POST: create project + sync commits + background RAG indexing; GET: list user projects |
+| `app/api/project/` | `/api/project` | ✅ POST: create project + background commit sync & RAG indexing; GET: list active projects; PATCH: archive project (`deletedAt`) |
+| `app/api/project/status/` | `/api/project/status` | ✅ GET ?projectId — live indexing & commit sync progress (with DB fallback) |
 | `app/api/commits/` | `/api/commits` | ✅ GET ?projectId — lists commits with membership ownership check |
 | `app/api/Q&A/` | `/api/Q&A` | ✅ RAG Q&A API — validates request, calls `gemini.ts`, returns streaming text body + `X-File-References` header |
 | `app/api/QuesSave/` | `/api/QuesSave` | ✅ GET ?projectId & POST — fetches and saves Q&A pairs + file references with membership & duplicate checks |
@@ -204,7 +208,7 @@ Utility functions and singleton instances shared across the application.
 - `github.ts` — Octokit integration for fetching and processing repository commits. Key internals:
   - `getCommitHashes()` — fetches the top-10 most recent commits via Octokit.
   - `filterUnprocessedCommits()` — filters out commits already in the DB.
-  - `fetchCommitDiff()` — fetches raw `.diff` for a single commit from GitHub.
+  - `fetchCommitDiff()` — fetches raw `.diff` for a single commit via Octokit (`repos.getCommit` with `mediaType: { format: "diff" }`).
   - `pollCommits()` — top-level orchestrator guarded by an `inFlightPolls` Map to prevent duplicate concurrent runs per project. Fetches diffs via `Promise.allSettled`, calls `aiSummariseCommits` once for the entire batch, then saves all records using `db.commit.createMany({ skipDuplicates: true })`.
 - `github-loader.ts` — LangChain document loading, **hybrid file-filtering system**, chunking, and RAG indexing orchestration. Delegates all Gemini API calls (embedding + 429/503 handling) to `gemini.ts`. Key internals:
   - `KNOWN_SOURCE_EXTENSIONS` — allowlist of ~40 source/config/doc extensions always indexed.
@@ -213,11 +217,12 @@ Utility functions and singleton instances shared across the application.
   - `ASSET_PATH_SEGMENTS` — directory path segments (`/assets/`, `/static/`, `/images/`, etc.) that trigger exclusion before any extension check.
   - `looksLikeText()` — binary-detection heuristic for files with unknown extensions (samples first 4096 chars, excludes if >1% control/NUL chars).
   - `shouldIndexFile()` — hybrid 6-rule decision function implementing KNOWN GOOD / KNOWN BAD / UNKNOWN TEXT FALLBACK policy.
-  - `loadGithubRepo()` — `GithubRepoLoader` with comprehensive `ignoreFiles` + `ignorePaths` (first-pass load-time filter).
-  - `generateEmbeddings()` — post-load filter → chunking (1500 chars, 150 overlap, MAX_EMBED_BATCH_SIZE=50) → pathological-file safeguard (>150 chunks/file → skip) → embedding batches → `EmbeddingRecord[]`.
-  - `indexGithubRepo()` — top-level orchestrator: load → embed → insert into `SourceCodeEmbedding` via Prisma + `$executeRaw` for the vector column.
+  - `loadGithubRepo()` — auto-detects `default_branch` via Octokit and runs `GithubRepoLoader` with comprehensive `ignoreFiles` + `ignorePaths` (first-pass load-time filter).
+  - `generateEmbeddings()` — post-load filter → chunking (1500 chars, 150 overlap, MAX_EMBED_BATCH_SIZE=50) → pathological-file safeguard (>150 chunks/file → skip) → embedding batches with progress callbacks → `EmbeddingRecord[]`.
+  - `indexGithubRepo()` — top-level orchestrator: load → embed → insert into `SourceCodeEmbedding` via Prisma + `$executeRaw` for the vector column while updating `project-status.ts`.
+- `project-status.ts` — In-memory `ProjectRuntimeStatus` store tracking `indexing` stages (`loading_repo`, `chunking`, `embedding`, `saving`, `ready`, `empty`, `failed`) and `commits` sync state (`idle`, `syncing`, `completed`, `failed`), plus `formatCommitSyncError()` and `isGeminiQuotaExhaustedError()`.
 - `gemini.ts` — Google GenAI integration. Contains:
-  - `aiSummariseCommits()` — batch commit summarization via `gemini-3.6-flash` protected by the Generative Key Pool round-robin and failover logic.
+  - `aiSummariseCommits()` — batch commit summarization via `gemini-3.6-flash` with file-level diff filtering, a 200K token (`500K` char) diff budget, remaining-budget redistribution, and 60/40 head/tail truncation, protected by the Generative Key Pool.
   - `generateEmbedding()` — **6-key** round-robin embedding via `gemini-embedding-2` (`GEMINI_API_KEY_1` – `GEMINI_API_KEY_6`) with transparent 429 key rotation and 503 exponential backoff. Refined `isRateLimitError()` helper correctly distinguishes genuine quota 429s from auth failures and policy violations.
   - `retrieveRelevantCode()` *(private)* — formats the query text as `task: code retrieval | query: <question>`, embeds it, and runs a pgvector cosine-similarity search against `SourceCodeEmbedding.embedding` with a `0.5` threshold, `projectId` isolation, ordered DESC, limited to 10 results.
   - `buildCodeContext()` *(private)* — assembles retrieved chunks into a `source: / code content:` context string for the Gemini prompt.
@@ -248,9 +253,11 @@ Contains `globals.css` — the single global stylesheet. This is where Tailwind 
 | `src/components/providers.tsx` | TanStack React Query global provider wrapper. |
 | `src/app/(protected)/create-project/page.tsx` | UI for creating a new project with form integration. |
 | `src/app/(protected)/QA/page.tsx` | Q&A page: renders `AskQuestionCard`, fetches saved questions via React Query (`['questions', projectId]`), and opens a right-side `Sheet` (auto-scrolled to top) with Markdown answer + `CodeReferences`. |
-| `src/app/(protected)/dashboard/ask-question-card.tsx` | Q&A card: POSTs to `/api/Q&A`, reads `X-File-References` header synchronously, streams body via `getReader()`/`TextDecoder`, and lets users save answers via `Save Answer` (`POST /api/QuesSave`). |
+| `src/app/(protected)/dashboard/ask-question-card.tsx` | Q&A card: locks behind indexing progress ring via `/api/project/status`, POSTs to `/api/Q&A` with abort support, reads `X-File-References` header, streams body, handles `429` quota errors, and saves answers via `POST /api/QuesSave`. |
+| `src/app/(protected)/dashboard/archive-button.tsx` | Archive button with confirmation dialog calling `PATCH /api/project`. |
 | `src/app/api/auth/[...all]/route.ts` | The Better Auth API route handler. Automatically manages all auth requests. |
-| `src/app/api/project/route.ts` | POST: creates project, triggers `pollCommits` synchronously, kicks off `indexGithubRepo` in background. GET: lists user's projects. |
+| `src/app/api/project/route.ts` | POST: creates project and triggers `pollCommits` + `indexGithubRepo` in background. GET: lists active projects. PATCH: archives project (`deletedAt`). |
+| `src/app/api/project/status/route.ts` | GET `?projectId` — returns live indexing & commit sync status from `project-status.ts` (with DB fallback). |
 | `src/app/api/commits/route.ts` | GET `?projectId` — verifies project membership, optionally polls new commits, returns sorted commit list. |
 | `src/env.js` | Type-safe environment variable validation using `@t3-oss/env-nextjs` and Zod. |
 | `src/server/db.ts` | Exports the `db` Prisma client singleton. |
@@ -280,7 +287,7 @@ Browser / Client
        │       ▼ (HTTP)
        │   Project API (src/app/api/project/route.ts)
        │       │
-       │       ├── Sync  → Octokit + Gemini API (pollCommits)
+       │       ├── Async → Octokit + Gemini API (pollCommits)
        │       └── Async → LangChain + Gemini Embedding Pool (indexGithubRepo)
        │                        │
        │                        ├── GithubRepoLoader (ignoreFiles + ignorePaths — first-pass filter)
