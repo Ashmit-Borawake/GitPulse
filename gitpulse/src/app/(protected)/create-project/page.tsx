@@ -7,6 +7,8 @@ import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import axios from "axios";
 import { useRefetch } from "@/hooks/use-refetch";
+import { useProject } from "@/hooks/use-project";
+import { useRouter } from "next/navigation";
 
 type FormInput = {
   repoUrl: string;
@@ -18,23 +20,20 @@ const CreatePage = () => {
   const { register, handleSubmit, reset } = useForm<FormInput>();
   const [isLoading, setIsLoading] = useState(false);
   const refetch = useRefetch();
+  const { setProjectId } = useProject();
+  const router = useRouter();
 
   async function onSubmit(data: FormInput) {
     setIsLoading(true);
     try {
-      const res = await axios.post<{ commitSyncError?: string }>("/api/project", data);
+      const res = await axios.post<{
+        project: { id: string };
+      }>("/api/project", data);
       await refetch();
+      setProjectId(res.data.project.id);
       toast.success("Project created successfully");
-
-      // Warn if commit summarisation failed (project was still saved)
-      if (res.data.commitSyncError) {
-        toast.warning(
-          res.data.commitSyncError,
-          { duration: 6000 }
-        );
-      }
-
       reset();
+      router.push("/dashboard");
     } catch (error) {
       console.error("Create Project Error:", error);
       if (axios.isAxiosError(error) && error.response?.data) {

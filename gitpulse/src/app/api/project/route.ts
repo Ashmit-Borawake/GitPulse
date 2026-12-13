@@ -3,6 +3,11 @@ import { auth } from '@/lib/auth';
 import { db } from '@/server/db';
 import { pollCommits } from '@/lib/github';
 import { indexGithubRepo } from '@/lib/github-loader';
+import {
+    formatCommitSyncError,
+    initProjectRuntimeStatus,
+    updateCommitSyncStatus,
+} from '@/lib/project-status';
 
 export async function POST(request: Request) {
     try {
@@ -47,33 +52,23 @@ export async function POST(request: Request) {
             }
         });
 
+        initProjectRuntimeStatus(project.id);
+
         /**
-         * Step 2: Poll Commits
+         * Step 2: Poll Commits (Background)
          *
-         * Synchronously fetch the initial set of commits for the repository.
-         * We await this so that the dashboard has immediate commit data to display,
-         * but we wrap it in a try-catch so that a failure here doesn't roll back
-         * the project creation.
+         * Kick off commit fetching and AI summarization in the background so
+         * the user is navigated to the dashboard immediately while the commits
+         * section shows a loading state for up to 30 seconds.
          */
-        let commitSyncError: string | null = null;
-        try {
-            await pollCommits(project.id, githubToken);
-        } catch (pollError: unknown) {
-            console.error('[pollCommits] Failed to sync commits for project', project.id, ':', pollError);
-            
-            const err = pollError as { status?: number, response?: { headers?: Record<string, string> } };
-            const message = pollError instanceof Error ? pollError.message : String(pollError);
-            const isRateLimit = err?.status === 403 && (err?.response?.headers?.['x-ratelimit-remaining'] === '0' || message.toLowerCase().includes('rate limit'));
-            const isAccessError = err?.status === 404 || err?.status === 403 || err?.status === 401 || message.toLowerCase().includes('not found') || message.toLowerCase().includes('bad credentials');
-            
-            if (isRateLimit) {
-                commitSyncError = "GitHub API rate limit reached. Try again later or provide your own GitHub token.";
-            } else if (isAccessError) {
-                commitSyncError = "Unable to access the GitHub repository. Check the repository URL or provide a GitHub token with access.";
-            } else {
-                commitSyncError = "We couldn't finish indexing this repository. Please try again.";
-            }
-        }
+        pollCommits(project.id, githubToken)
+            .then(() => {
+                updateCommitSyncStatus(project.id, 'completed');
+            })
+            .catch((pollError: unknown) => {
+                console.error('[pollCommits] Failed to sync commits for project', project.id, ':', pollError);
+                updateCommitSyncStatus(project.id, 'failed', formatCommitSyncError(pollError));
+            });
 
         /**
          * Step 3: Index Repository for AI (Embeddings)
@@ -95,7 +90,6 @@ export async function POST(request: Request) {
             {
                 success: true,
                 project,
-                ...(commitSyncError && { commitSyncError }),
             },
             { status: 201 }
         );

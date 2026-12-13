@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { db } from '@/server/db';
 import { pollCommits } from '@/lib/github';
+import {
+    formatCommitSyncError,
+    updateCommitSyncStatus,
+} from '@/lib/project-status';
 
 export async function GET(request: Request) {
     try {
@@ -50,7 +54,14 @@ export async function GET(request: Request) {
          * We intentionally do NOT await this so the endpoint responds immediately
          * with cached database commits; errors are logged without failing the request.
          */
-        pollCommits(projectId).then().catch(console.error);
+        pollCommits(projectId)
+            .then(() => {
+                updateCommitSyncStatus(projectId, 'completed');
+            })
+            .catch((err: unknown) => {
+                console.error(err);
+                updateCommitSyncStatus(projectId, 'failed', formatCommitSyncError(err));
+            });
 
         // Step 3: Fetch stored commits ordered from newest to oldest
         const commits = await db.commit.findMany({

@@ -1,6 +1,6 @@
 import { useLocalStorage } from 'usehooks-ts';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { useRouter, usePathname } from 'next/navigation';
 
@@ -24,8 +24,13 @@ export const useProject = () => {
     });
 
     const [projectId, setProjectId] = useLocalStorage<string>('gitpulse-project-id', '', { initializeWithValue: false });
+    const [hydrated, setHydrated] = useState(false);
     const router = useRouter();
     const pathname = usePathname();
+
+    useEffect(() => {
+        setHydrated(true);
+    }, []);
 
     useEffect(() => {
         if (!isLoading && projects && projects.length === 0) {
@@ -36,6 +41,7 @@ export const useProject = () => {
     }, [isLoading, projects, pathname, router]);
 
     useEffect(() => {
+        if (!hydrated) return;
         if (projects && projects.length > 0) {
             const isValid = projects.some(p => p.id === projectId);
             if (!projectId || !isValid) {
@@ -44,7 +50,7 @@ export const useProject = () => {
         } else if (projects && projects.length === 0 && projectId) {
             setProjectId('');
         }
-    }, [projects, projectId, setProjectId]);
+    }, [hydrated, projects, projectId, setProjectId]);
 
     const project = projects?.find(p => p.id === projectId);
 

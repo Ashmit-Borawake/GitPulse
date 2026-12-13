@@ -1,10 +1,26 @@
+import path from 'path';
 import { GoogleGenAI, Type, ApiError } from '@google/genai';
 
 // ---------------------------------------------------------------------------
 // Shared utilities
 // ---------------------------------------------------------------------------
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Request aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Request aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 
 // ---------------------------------------------------------------------------
 // Commit summarisation types
@@ -41,6 +57,68 @@ const MAX_RETRIES = 3;
 
 /** Minimum cosine similarity required for a source-code chunk to be retrieved. */
 const RETRIEVAL_SIMILARITY_THRESHOLD = 0.5;
+
+// ---------------------------------------------------------------------------
+// Commit diff filtering & dynamic token budget constants
+// ---------------------------------------------------------------------------
+
+/** Application-level token budget for all commit diffs combined (~50K headroom under 250K TPM). */
+const MAX_DIFF_TOKEN_BUDGET = 200_000;
+
+/** Conservative characters-per-token ratio for code and unified git diffs. */
+const CHARS_PER_TOKEN = 2.5;
+
+/** Maximum total character budget for all commit diffs combined. */
+const MAX_DIFF_CHAR_BUDGET = MAX_DIFF_TOKEN_BUDGET * CHARS_PER_TOKEN; // 500,000
+
+const DIFF_TRUNCATED_MARKER =
+  '[DIFF TRUNCATED: Some changes were omitted due to token budget]';
+
+/**
+ * File-filtering rules aligned with `github-loader.ts` so commit summarization
+ * retains meaningful source/config files and omits lockfiles, build outputs,
+ * binary assets, and arbitrary JSON data.
+ */
+const DIFF_KNOWN_SOURCE_EXTENSIONS = new Set([
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
+  '.css', '.scss', '.sass', '.less',
+  '.py', '.java', '.go', '.rs', '.cpp', '.c', '.h', '.cs', '.rb', '.php',
+  '.swift', '.kt', '.kts', '.scala', '.r', '.sh', '.bash', '.zsh',
+  '.dart', '.ex', '.exs', '.lua', '.hs', '.fs', '.fsx', '.m', '.mm',
+  '.zig', '.sol', '.tf', '.tfvars', '.proto', '.asm',
+  '.yaml', '.yml', '.toml', '.ini',
+  '.md', '.mdx', '.txt', '.rst',
+  '.html', '.htm', '.vue', '.svelte',
+  '.graphql', '.gql', '.prisma', '.sql',
+]);
+
+const DIFF_KNOWN_BINARY_EXTENSIONS = new Set([
+  '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff', '.avif',
+  '.woff', '.woff2', '.ttf', '.eot', '.otf',
+  '.mp3', '.wav', '.ogg', '.flac', '.aac',
+  '.mp4', '.mov', '.avi', '.webm', '.mkv',
+  '.zip', '.tar', '.gz', '.bz2', '.7z', '.rar', '.exe', '.dll', '.so', '.dylib', '.wasm',
+  '.pdf', '.map', '.lottie',
+]);
+
+const DIFF_INDEXABLE_JSON_FILENAMES = new Set([
+  'package.json', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.node.json',
+  'tsconfig.app.json', '.eslintrc.json', 'eslint.config.json', '.prettierrc.json',
+  'jest.config.json', 'vitest.config.json', 'babel.config.json', 'next.config.json',
+  '.babelrc', 'turbo.json', 'nx.json', 'workspace.json', 'angular.json', 'project.json',
+]);
+
+const DIFF_IGNORED_FILENAMES = new Set([
+  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb', 'bun.lock',
+  '.env', '.env.local', '.env.development', '.env.production',
+  '.ds_store', 'thumbs.db',
+]);
+
+const DIFF_IGNORED_DIR_SEGMENTS = new Set([
+  'node_modules', 'dist', 'build', '.next', 'out', '.turbo', '.cache', '.vercel',
+  '.idea', '.vscode', 'coverage', '.nyc_output',
+  'assets', 'static', 'images', 'fonts', 'icons', 'animations', 'lottie', 'media',
+]);
 
 // ---------------------------------------------------------------------------
 // Generative Key Pool (Round-Robin & Failover)
@@ -83,12 +161,16 @@ const COOLDOWN_MS = 60 * 60 * 1000; // 1 hour cooldown for 429 quota exhaustion
  */
 async function executeWithGenerationFailover<T>(
   operationName: string,
-  operation: (client: GoogleGenAI) => Promise<T>
+  operation: (client: GoogleGenAI) => Promise<T>,
+  signal?: AbortSignal
 ): Promise<T> {
   const poolSize = generationPool.length;
   let attempts = 0;
 
   while (attempts < poolSize) {
+    if (signal?.aborted) {
+      throw new Error('Request aborted');
+    }
     const current = generationPool[generationKeyIndex]!;
     generationKeyIndex = (generationKeyIndex + 1) % poolSize;
 
@@ -104,6 +186,9 @@ async function executeWithGenerationFailover<T>(
 
     let retryAttempt = 1;
     while (retryAttempt <= MAX_RETRIES) {
+      if (signal?.aborted) {
+        throw new Error('Request aborted');
+      }
       try {
         if (retryAttempt === 1) {
           console.log(`[Gemini Generation] ${operationName} using API Key ${current.index}...`);
@@ -112,12 +197,15 @@ async function executeWithGenerationFailover<T>(
         console.log(`[Gemini Generation] API Key ${current.index} succeeded.`);
         return result;
       } catch (error) {
+        if (signal?.aborted) {
+          throw new Error('Request aborted');
+        }
         const isUnavailable = error instanceof ApiError && error.status === 503;
         
         if (isUnavailable && retryAttempt < MAX_RETRIES) {
           const delayMs = 1000 * Math.pow(2, retryAttempt - 1); // 1s, 2s, 4s
           console.warn(`[Gemini Generation] API Key ${current.index} returned 503. Retrying in ${delayMs}ms.`);
-          await sleep(delayMs);
+          await sleep(delayMs, signal);
           retryAttempt++;
           continue;
         } else if (isUnavailable) {
@@ -235,6 +323,223 @@ function isRateLimitError(error: unknown): boolean {
 // aiSummariseCommits — Git commit summarisation for the dashboard/commit log
 // ---------------------------------------------------------------------------
 
+function extractDiffFilePath(section: string): string | null {
+  const headerLine = section.split('\n', 1)[0] ?? '';
+  const match = /^diff --git\s+"?a\/.+?"?\s+"?b\/(.+?)"?\s*$/.exec(headerLine);
+  if (match?.[1]) {
+    return match[1];
+  }
+  const plusMatch = /^\+\+\+\s+(?:b\/)?(.+?)\s*$/m.exec(section);
+  if (plusMatch?.[1] && plusMatch[1] !== '/dev/null') {
+    return plusMatch[1];
+  }
+  return null;
+}
+
+function isBinaryDiffSection(section: string): boolean {
+  return (
+    section.includes('GIT binary patch') ||
+    /^Binary files .+ differ$/m.test(section)
+  );
+}
+
+function shouldIncludeDiffFile(filePath: string, section: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const parts = normalized.toLowerCase().split('/');
+  const base = path.posix.basename(normalized).toLowerCase();
+  const ext = path.posix.extname(normalized).toLowerCase();
+
+  if (DIFF_IGNORED_FILENAMES.has(base)) return false;
+  if (base.endsWith('.min.js') || base.endsWith('.min.css') || base.endsWith('.log')) {
+    return false;
+  }
+
+  for (const segment of parts.slice(0, -1)) {
+    if (DIFF_IGNORED_DIR_SEGMENTS.has(segment)) {
+      return false;
+    }
+  }
+
+  if (DIFF_KNOWN_BINARY_EXTENSIONS.has(ext) || isBinaryDiffSection(section)) {
+    return false;
+  }
+
+  if (DIFF_KNOWN_SOURCE_EXTENSIONS.has(ext)) {
+    return true;
+  }
+
+  if (ext === '.json') {
+    return DIFF_INDEXABLE_JSON_FILENAMES.has(base);
+  }
+
+  // Unknown text/source extensions are retained per github-loader.ts policy.
+  return true;
+}
+
+function filterCommitDiff(rawDiff: string): {
+  filteredDiff: string;
+  retainedFiles: number;
+  omittedFiles: number;
+} {
+  const trimmed = rawDiff.trim();
+  if (!trimmed) {
+    return { filteredDiff: '', retainedFiles: 0, omittedFiles: 0 };
+  }
+
+  // Split on `diff --git ` at the start of a line while preserving the header.
+  const sections = trimmed.split(/(?=^diff --git )/m).filter((s) => s.trim().length > 0);
+
+  // Fallback for malformed diffs without `diff --git` headers.
+  if (sections.length === 1 && !sections[0]!.startsWith('diff --git ')) {
+    if (isBinaryDiffSection(sections[0]!)) {
+      return { filteredDiff: '', retainedFiles: 0, omittedFiles: 1 };
+    }
+    return { filteredDiff: sections[0]!, retainedFiles: 1, omittedFiles: 0 };
+  }
+
+  const keptParts: string[] = [];
+  let retainedFiles = 0;
+  let omittedFiles = 0;
+
+  for (const section of sections) {
+    const filePath = extractDiffFilePath(section);
+    if (!filePath || shouldIncludeDiffFile(filePath, section)) {
+      keptParts.push(section.trimEnd());
+      retainedFiles++;
+    } else {
+      keptParts.push(`[Diff omitted for generated/lockfile: ${filePath}]`);
+      omittedFiles++;
+    }
+  }
+
+  if (retainedFiles === 0) {
+    return { filteredDiff: '', retainedFiles: 0, omittedFiles };
+  }
+
+  return {
+    filteredDiff: keptParts.join('\n\n'),
+    retainedFiles,
+    omittedFiles,
+  };
+}
+
+function truncateDiffIntelligently(diff: string, maxChars: number): string {
+  if (diff.length <= maxChars) return diff;
+
+  const markerBlock = `\n\n${DIFF_TRUNCATED_MARKER}\n\n`;
+  if (maxChars <= markerBlock.length + 100) {
+    return diff.slice(0, Math.max(0, maxChars));
+  }
+
+  const available = maxChars - markerBlock.length;
+  const targetHead = Math.ceil(available * 0.6);
+  const targetTail = available - targetHead;
+
+  // Snap head/tail cuts to newline boundaries when possible to preserve hunks/lines.
+  let headEnd = targetHead;
+  const headNewline = diff.lastIndexOf('\n', targetHead);
+  if (headNewline > targetHead * 0.5) {
+    headEnd = headNewline;
+  }
+
+  let tailStart = diff.length - targetTail;
+  const tailNewline = diff.indexOf('\n', tailStart);
+  if (tailNewline !== -1 && tailNewline < diff.length - targetTail * 0.5) {
+    tailStart = tailNewline + 1;
+  }
+
+  const head = diff.slice(0, headEnd).trimEnd();
+  const tail = diff.slice(tailStart).trimStart();
+  return `${head}${markerBlock}${tail}`;
+}
+
+function prepareCommitsForSummarization(commits: CommitInput[]): CommitInput[] {
+  type FilteredEntry = {
+    commitHash: string;
+    filteredDiff: string;
+    estimatedTokens: number;
+  };
+
+  const nonEmpty: FilteredEntry[] = [];
+  let totalRetainedFiles = 0;
+  let totalOmittedFiles = 0;
+  let totalEstimatedTokensBefore = 0;
+
+  for (const commit of commits) {
+    const { filteredDiff, retainedFiles, omittedFiles } = filterCommitDiff(commit.diff);
+    totalRetainedFiles += retainedFiles;
+    totalOmittedFiles += omittedFiles;
+
+    if (!filteredDiff) {
+      console.log(
+        `[Gemini Summarization] Skipping commit ${commit.commitHash.slice(0, 7)} — no meaningful source diff remaining (${omittedFiles} omitted file(s)).`
+      );
+      continue;
+    }
+
+    const estimatedTokens = filteredDiff.length / CHARS_PER_TOKEN;
+    totalEstimatedTokensBefore += estimatedTokens;
+    nonEmpty.push({
+      commitHash: commit.commitHash,
+      filteredDiff,
+      estimatedTokens,
+    });
+  }
+
+  console.log(
+    `[Gemini Summarization] Commits: ${commits.length} received, ${nonEmpty.length} to summarize. ` +
+      `Files: ${totalRetainedFiles} retained, ${totalOmittedFiles} omitted. ` +
+      `Estimated tokens before budget: ${Math.round(totalEstimatedTokensBefore)}.`
+  );
+
+  if (nonEmpty.length === 0) return [];
+
+  // Remaining-budget redistribution: sort ascending so small commits keep full
+  // diffs and unused budget flows to larger commits without exceeding 200K tokens.
+  const sorted = [...nonEmpty].sort((a, b) => a.estimatedTokens - b.estimatedTokens);
+  let remainingBudget = MAX_DIFF_TOKEN_BUDGET;
+  let totalEstimatedTokensAfter = 0;
+
+  const processed: CommitInput[] = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const entry = sorted[i]!;
+    const fairShare = remainingBudget / (sorted.length - i);
+    const allocatedTokens = Math.min(entry.estimatedTokens, fairShare);
+    remainingBudget = Math.max(0, remainingBudget - allocatedTokens);
+
+    const maxChars = Math.min(
+      MAX_DIFF_CHAR_BUDGET,
+      Math.floor(allocatedTokens * CHARS_PER_TOKEN)
+    );
+    const needsTruncation =
+      entry.estimatedTokens > fairShare && entry.filteredDiff.length > maxChars;
+    const finalDiff = needsTruncation
+      ? truncateDiffIntelligently(entry.filteredDiff, maxChars)
+      : entry.filteredDiff;
+
+    const finalTokens = finalDiff.length / CHARS_PER_TOKEN;
+    totalEstimatedTokensAfter += finalTokens;
+
+    console.log(
+      `[Gemini Summarization]   Commit ${entry.commitHash.slice(0, 7)}: ` +
+        `allocated=${Math.round(allocatedTokens)} tok, ` +
+        `truncated=${needsTruncation}`
+    );
+
+    processed.push({
+      commitHash: entry.commitHash,
+      diff: finalDiff,
+    });
+  }
+
+  console.log(
+    `[Gemini Summarization] Total estimated diff tokens after processing: ${Math.round(totalEstimatedTokensAfter)} / ${MAX_DIFF_TOKEN_BUDGET}.`
+  );
+
+  return processed;
+}
+
 /**
  * Summarises multiple git diffs in a SINGLE Gemini API call.
  * Accepts an array of { commitHash, diff } and returns { commitHash, summary }[]
@@ -246,7 +551,10 @@ export const aiSummariseCommits = async (
 ): Promise<CommitSummary[]> => {
   if (commits.length === 0) return [];
 
-  const commitBlocks = commits
+  const preparedCommits = prepareCommitsForSummarization(commits);
+  if (preparedCommits.length === 0) return [];
+
+  const commitBlocks = preparedCommits
     .map((c) => `COMMIT: ${c.commitHash}\nDIFF:\n${c.diff}`)
     .join('\n\n---\n\n');
 
@@ -286,6 +594,7 @@ export const aiSummariseCommits = async (
       - Do NOT combine different commits into one summary.
       - Do NOT omit any commit.
       - Base each summary solely on that commit's diff.
+      - Some diffs may be partially truncated (\`[DIFF TRUNCATED: ...]\`) or contain omitted-file placeholders (\`[Diff omitted for generated/lockfile: ...]\`). Summarize only the changes actually provided, do NOT guess about omitted code, and do NOT claim an omitted file had specific changes.
       
       FORMATTING AND SPECIFICITY RULES FOR SUMMARY:
       - The summary MUST be a multiline string containing concise bullet points.
@@ -612,6 +921,7 @@ export type AskQuestionResult = {
 export async function askQuestionWithContext(
   question: string,
   projectId: string,
+  signal?: AbortSignal,
 ): Promise<AskQuestionResult> {
   // --- Step 1: Retrieve relevant code chunks (single retrieval pass) ---
   console.log(`[Gemini Q&A] Retrieving relevant code for question: "${question.substring(0, 50)}..."`);
@@ -670,12 +980,17 @@ export async function askQuestionWithContext(
     Answer in markdown syntax, with code snippets if needed. Base the answer strictly on the provided context.`;
 
   // --- Step 5: Start streaming generation ---
-  const geminiStream = await executeWithGenerationFailover('Starting Q&A stream', async (client) => {
-    return await client.models.generateContentStream({
-      model: SUMMARISE_MODEL, // gemini-3.6-flash
-      contents: [{ parts: [{ text: prompt }] }],
-    });
-  });
+  const geminiStream = await executeWithGenerationFailover(
+    'Starting Q&A stream',
+    async (client) => {
+      return await client.models.generateContentStream({
+        model: SUMMARISE_MODEL, // gemini-3.6-flash
+        contents: [{ parts: [{ text: prompt }] }],
+        config: signal ? { abortSignal: signal } : undefined,
+      });
+    },
+    signal,
+  );
 
   // --- Step 6: Convert Gemini async iterable → native ReadableStream ---
   // controller.close() is called only on success.

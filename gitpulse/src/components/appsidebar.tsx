@@ -23,7 +23,7 @@ import {
   PanelLeftOpen,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { useProject } from "@/hooks/use-project";
 import { toast } from "sonner";
@@ -53,6 +53,7 @@ const items = [
 
 export function AppSidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const { open, toggleSidebar } = useSidebar();
   const { projects, projectId, setProjectId, isLoading } = useProject();
 
@@ -148,8 +149,19 @@ export function AppSidebar() {
                 return (
                   <SidebarMenuItem key={project.id}>
                     <SidebarMenuButton
-                      className="cursor-pointer group-data-[collapsible=icon]:!p-1"
-                      onClick={() => setProjectId(project.id)}
+                      className={cn(
+                        "cursor-pointer group-data-[collapsible=icon]:!p-1",
+                        {
+                          "bg-gray-100 hover:bg-gray-100":
+                            project.id === projectId,
+                        },
+                      )}
+                      onClick={() => {
+                        setProjectId(project.id);
+                        if (pathname !== "/dashboard") {
+                          router.push("/dashboard");
+                        }
+                      }}
                     >
                       <div
                         className={cn(

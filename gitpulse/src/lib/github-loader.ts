@@ -5,6 +5,7 @@ import { type Document } from "@langchain/core/documents";
 import { generateEmbedding } from "./gemini";
 import { createOctokitAndRepo } from "./github";
 import { db } from "@/server/db";
+import { updateIndexingStatus } from "./project-status";
 
 
 // ---------------------------------------------------------------------------
@@ -649,8 +650,14 @@ export const loadGithubRepo = async (
  * @param docs - All documents loaded from the GitHub repository.
  * @returns Array of EmbeddingRecord objects ready for DB insertion.
  */
+type EmbeddingProgressCallbacks = {
+  onChunksReady?: (totalChunks: number) => void;
+  onEmbedProgress?: (embeddedChunks: number, totalChunks: number) => void;
+};
+
 export async function generateEmbeddings(
-  docs: Document[]
+  docs: Document[],
+  callbacks?: EmbeddingProgressCallbacks
 ): Promise<EmbeddingRecord[]> {
 
   // -------------------------------------------------------------------------
@@ -795,8 +802,11 @@ export async function generateEmbeddings(
 
   if (allChunks.length === 0) {
     console.warn("[Chunking] No chunks produced - nothing to embed or store.");
+    callbacks?.onChunksReady?.(0);
     return [];
   }
+
+  callbacks?.onChunksReady?.(allChunks.length);
 
   // -------------------------------------------------------------------------
   // Step 3 - Embedding (chunked into MAX_EMBED_BATCH_SIZE sub-batches)
@@ -831,6 +841,8 @@ export async function generateEmbeddings(
 
   const totalEmbedBatches = embedBatches.length;
 
+  let embeddedSoFar = 0;
+
   for (let bi = 0; bi < embedBatches.length; bi++) {
     const subBatch = embedBatches[bi]!;
     const texts = subBatch.map((s) => s.embeddingText);
@@ -847,6 +859,8 @@ export async function generateEmbeddings(
       for (let j = 0; j < subBatch.length; j++) {
         embeddingVectors[subBatch[j]!.globalIndex] = vectors[j]!;
       }
+      embeddedSoFar += subBatch.length;
+      callbacks?.onEmbedProgress?.(embeddedSoFar, allChunks.length);
       console.log(
         `[Embedding] Sub-batch ${bi + 1}/${totalEmbedBatches} complete (${subBatch.length} chunks) using API Key ${keyIndex}`
       );
@@ -900,44 +914,120 @@ export const indexGithubRepo = async (
   githubUrl: string,
   githubToken?: string
 ) => {
-  console.log("[GitHub Loader] Loading repository...");
-  const docs = await loadGithubRepo(githubUrl, githubToken);
-  console.log(`[GitHub Loader] Loaded ${docs.length} documents from GitHub`);
+  try {
+    updateIndexingStatus(projectId, {
+      stage: "loading_repo",
+      totalChunks: 0,
+      embeddedChunks: 0,
+      insertedChunks: 0,
+      progressPercent: 0,
+      error: null,
+    });
 
-  const allEmbeddings = await generateEmbeddings(docs);
+    console.log("[GitHub Loader] Loading repository...");
+    const docs = await loadGithubRepo(githubUrl, githubToken);
+    console.log(`[GitHub Loader] Loaded ${docs.length} documents from GitHub`);
 
-  console.log(`[Database] Saving ${allEmbeddings.length} records...`);
+    updateIndexingStatus(projectId, { stage: "chunking" });
 
-  let insertedCount = 0;
+    const allEmbeddings = await generateEmbeddings(docs, {
+      onChunksReady: (totalChunks) => {
+        if (totalChunks === 0) {
+          updateIndexingStatus(projectId, {
+            stage: "empty",
+            totalChunks: 0,
+            embeddedChunks: 0,
+            insertedChunks: 0,
+            progressPercent: 0,
+          });
+        } else {
+          updateIndexingStatus(projectId, {
+            stage: "embedding",
+            totalChunks,
+            embeddedChunks: 0,
+            insertedChunks: 0,
+          });
+        }
+      },
+      onEmbedProgress: (embeddedChunks, totalChunks) => {
+        updateIndexingStatus(projectId, {
+          stage: "embedding",
+          totalChunks,
+          embeddedChunks,
+        });
+      },
+    });
 
-  for (const embedding of allEmbeddings) {
-    try {
-      const record = await db.sourceCodeEmbedding.create({
-        data: {
-          content: embedding.sourceCode,
-          fileName: embedding.fileName,
-          filePath: embedding.filePath,
-          chunkIndex: embedding.chunkIndex,
-          projectId,
-        },
+    if (allEmbeddings.length === 0) {
+      updateIndexingStatus(projectId, {
+        stage: "empty",
+        totalChunks: 0,
+        embeddedChunks: 0,
+        insertedChunks: 0,
+        progressPercent: 0,
       });
-
-      await db.$executeRaw`
-        UPDATE "SourceCodeEmbedding"
-        SET "embedding" = ${embedding.embedding}::vector
-        WHERE "id" = ${record.id}
-      `;
-
-      insertedCount++;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `[Database] Failed to insert record for "${embedding.filePath}" chunk ${embedding.chunkIndex}: ${message}`
-      );
+      return;
     }
-  }
 
-  console.log(
-    `[Database] Inserted ${insertedCount} SourceCodeEmbedding records`
-  );
+    updateIndexingStatus(projectId, {
+      stage: "saving",
+      totalChunks: allEmbeddings.length,
+      embeddedChunks: allEmbeddings.length,
+    });
+
+    console.log(`[Database] Saving ${allEmbeddings.length} records...`);
+
+    let insertedCount = 0;
+
+    for (const embedding of allEmbeddings) {
+      try {
+        const record = await db.sourceCodeEmbedding.create({
+          data: {
+            content: embedding.sourceCode,
+            fileName: embedding.fileName,
+            filePath: embedding.filePath,
+            chunkIndex: embedding.chunkIndex,
+            projectId,
+          },
+        });
+
+        await db.$executeRaw`
+          UPDATE "SourceCodeEmbedding"
+          SET "embedding" = ${embedding.embedding}::vector
+          WHERE "id" = ${record.id}
+        `;
+
+        insertedCount++;
+        updateIndexingStatus(projectId, {
+          stage: "saving",
+          insertedChunks: insertedCount,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `[Database] Failed to insert record for "${embedding.filePath}" chunk ${embedding.chunkIndex}: ${message}`
+        );
+      }
+    }
+
+    updateIndexingStatus(projectId, {
+      stage: "ready",
+      totalChunks: allEmbeddings.length,
+      embeddedChunks: allEmbeddings.length,
+      insertedChunks: insertedCount,
+      progressPercent: 100,
+      error: null,
+    });
+
+    console.log(
+      `[Database] Inserted ${insertedCount} SourceCodeEmbedding records`
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    updateIndexingStatus(projectId, {
+      stage: "failed",
+      error: message,
+    });
+    throw err;
+  }
 };

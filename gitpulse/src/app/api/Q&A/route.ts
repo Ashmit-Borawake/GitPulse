@@ -1,4 +1,8 @@
 import { askQuestionWithContext } from '@/lib/gemini';
+import {
+  GEMINI_QUOTA_EXHAUSTED_MESSAGE,
+  isGeminiQuotaExhaustedError,
+} from '@/lib/project-status';
 import { NextResponse } from 'next/server';
 
 /**
@@ -57,6 +61,7 @@ export async function POST(req: Request) {
     const { stream, filesReferences } = await askQuestionWithContext(
       question.trim(),
       projectId.trim(),
+      req.signal,
     );
 
     console.log(`[API QA] Stream created successfully. Returning HTTP response.`);
@@ -71,6 +76,16 @@ export async function POST(req: Request) {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'An error occurred while processing your question.';
     console.error('[POST /api/Q&A] Error:', message);
+
+    if (isGeminiQuotaExhaustedError(err)) {
+      return NextResponse.json(
+        {
+          error: GEMINI_QUOTA_EXHAUSTED_MESSAGE,
+          code: 'QUOTA_EXHAUSTED',
+        },
+        { status: 429 },
+      );
+    }
 
     return NextResponse.json(
       { error: message },
