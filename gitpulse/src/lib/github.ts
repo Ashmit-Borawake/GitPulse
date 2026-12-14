@@ -167,44 +167,72 @@ export const pollCommits = async (projectId: string, githubToken?: string) => {
             return [];
         }
 
-        console.log(`[GitHub Commits] Successfully fetched ${commitDiffs.length} diffs. Summarizing with Gemini...`);
+        console.log(`[GitHub Commits] Successfully fetched ${commitDiffs.length} diffs. Summarizing sequentially in batches of 2...`);
 
-        // ONE Gemini API call for the entire batch.
-        const summaries = await aiSummariseCommits(commitDiffs);
-
-        // Build a lookup map so we match by commitHash — not by array index.
-        const summaryByHash = new Map(
-            summaries.map((s) => [s.commitHash, s.summary])
+        const BATCH_SIZE = 2;
+        const commitByHash = new Map(
+            unprocessedCommits.map((commit) => [commit.commitHash, commit])
         );
+        let totalInserted = 0;
+        let lastBatchError: Error | null = null;
 
-        // Build the DB records, only for commits that received a valid summary.
-        const records = unprocessedCommits.flatMap((commit) => {
-            const summary = summaryByHash.get(commit.commitHash);
-            if (!summary) {
-                console.warn(`[GitHub Commits] No summary returned for commit ${commit.commitHash}; skipping.`);
-                return [];
+        for (let i = 0; i < commitDiffs.length; i += BATCH_SIZE) {
+            const batch = commitDiffs.slice(i, i + BATCH_SIZE);
+            const batchNumber = Math.floor(i / BATCH_SIZE) + 1;
+            const totalBatches = Math.ceil(commitDiffs.length / BATCH_SIZE);
+
+            try {
+                console.log(`[GitHub Commits] Processing batch ${batchNumber}/${totalBatches} (${batch.length} commit(s))...`);
+                const summaries = await aiSummariseCommits(batch);
+
+                // Build a lookup map so we match by commitHash — not by array index.
+                const summaryByHash = new Map(
+                    summaries.map((s) => [s.commitHash, s.summary])
+                );
+
+                // Build DB records for this batch, only for commits with a valid summary.
+                const records = batch.flatMap(({ commitHash }) => {
+                    const commit = commitByHash.get(commitHash);
+                    const summary = summaryByHash.get(commitHash);
+                    if (!commit || !summary) {
+                        console.warn(`[GitHub Commits] No summary returned for commit ${commitHash}; skipping.`);
+                        return [];
+                    }
+                    return [
+                        {
+                            projectId,
+                            commitHash: commit.commitHash,
+                            commitMessage: commit.commitMessage,
+                            commitAuthorName: commit.commitAuthorName,
+                            commitAuthorAvatar: commit.commitAuthorAvatar,
+                            commitDate: commit.commitDate,
+                            summary,
+                        },
+                    ];
+                });
+
+                if (records.length > 0) {
+                    const saved = await db.commit.createMany({
+                        data: records,
+                        skipDuplicates: true,
+                    });
+                    totalInserted += saved.count;
+                    console.log(`[Database] Saved ${saved.count} commit(s) from batch ${batchNumber}/${totalBatches}.`);
+                }
+            } catch (batchErr) {
+                lastBatchError = batchErr instanceof Error
+                    ? batchErr
+                    : new Error("Failed to summarize commit batch.");
+                console.error(`[GitHub Commits] Batch ${batchNumber}/${totalBatches} failed:`, batchErr);
             }
-            return [
-                {
-                    projectId,
-                    commitHash: commit.commitHash,
-                    commitMessage: commit.commitMessage,
-                    commitAuthorName: commit.commitAuthorName,
-                    commitAuthorAvatar: commit.commitAuthorAvatar,
-                    commitDate: commit.commitDate,
-                    summary,
-                },
-            ];
-        });
+        }
 
-        console.log(`[Database] Saving ${records.length} summarized commits to the database...`);
-        const commits = await db.commit.createMany({
-            data: records,
-            skipDuplicates: true,
-        });
-        console.log(`[Database] Inserted ${commits.count} commit records.`);
+        if (totalInserted === 0 && lastBatchError) {
+            throw lastBatchError;
+        }
 
-        return commits;
+        console.log(`[Database] Inserted ${totalInserted} total commit records.`);
+        return { count: totalInserted };
     })();
 
     inFlightPolls.set(projectId, pollPromise);

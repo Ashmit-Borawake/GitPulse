@@ -125,12 +125,16 @@ export function formatCommitSyncError(pollError: unknown): string {
     return GEMINI_QUOTA_EXHAUSTED_MESSAGE;
   }
 
+  const message =
+    pollError instanceof Error ? pollError.message : String(pollError);
+  if (message.includes("temporarily busy (503)")) {
+    return message;
+  }
+
   const err = pollError as {
     status?: number;
     response?: { headers?: Record<string, string> };
   };
-  const message =
-    pollError instanceof Error ? pollError.message : String(pollError);
   const isRateLimit =
     err?.status === 403 &&
     (err?.response?.headers?.["x-ratelimit-remaining"] === "0" ||

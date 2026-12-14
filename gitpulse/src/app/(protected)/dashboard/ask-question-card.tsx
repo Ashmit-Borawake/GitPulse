@@ -204,11 +204,6 @@ export default function AskQuestionCard() {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    let timedOut = false;
-    const timeoutId = window.setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 30_000);
 
     setLoading(true);
     setOpen(true);
@@ -220,83 +215,100 @@ export default function AskQuestionCard() {
     const loadingToastId = toast.loading("GitPulse is thinking…");
     loadingToastIdRef.current = loadingToastId;
 
+    const MAX_STREAM_ATTEMPTS = 2;
+
     try {
-      const res = await fetch("/api/Q&A", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          question,
-          projectId: project.id,
-        }),
-        signal: controller.signal,
-      });
-      window.clearTimeout(timeoutId);
+      for (let attempt = 1; attempt <= MAX_STREAM_ATTEMPTS; attempt++) {
+        if (controller.signal.aborted) return;
 
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => ({}))) as Record<
-          string,
-          unknown
-        >;
-        const errMsg =
-          (errBody.error as string | undefined) ??
-          `Request failed (${res.status})`;
-
-        const isQuota =
-          errBody.code === "QUOTA_EXHAUSTED" || res.status === 429;
-        setAnswerError({
-          title: isQuota ? "API Quota Limit Reached" : "Unable to Generate Answer",
-          message: errMsg,
-        });
-        toast.error(errMsg, { id: loadingToastId });
-        return;
-      }
-
-      // Read file references from the response header BEFORE consuming the body.
-      // Falls back to empty array if the header is missing or cannot be parsed.
-      const referencesHeader = res.headers.get("X-File-References");
-      try {
-        const parsed = (
-          referencesHeader ? JSON.parse(referencesHeader) : []
-        ) as unknown;
-        setFilesReferences(
-          Array.isArray(parsed)
-            ? (parsed as CodeFileReference[])
-            : [],
-        );
-      } catch {
-        setFilesReferences([]);
-      }
-
-      if (!res.body) throw new Error("No response body");
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const text = decoder.decode(value, { stream: true });
-        setAnswer((ans) => ans + text);
-      }
-
-      toast.success("Answer ready!", { id: loadingToastId });
-    } catch (error) {
-      window.clearTimeout(timeoutId);
-      if (error instanceof DOMException && error.name === "AbortError") {
-        if (timedOut) {
-          const timeoutMsg =
-            "AI request timed out. Please check your API quota or try again.";
-          setAnswerError({
-            title: "Request Timed Out",
-            message: timeoutMsg,
+        if (attempt > 1) {
+          setAnswer("");
+          setFilesReferences([]);
+          toast.loading("Stream interrupted, retrying from start…", {
+            id: loadingToastId,
           });
-          toast.error(timeoutMsg, { id: loadingToastId });
-        } else {
-          toast.dismiss(loadingToastId);
         }
+
+        const res = await fetch("/api/Q&A", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            question,
+            projectId: project.id,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          const errMsg =
+            (errBody.error as string | undefined) ??
+            `Request failed (${res.status})`;
+
+          const isQuota =
+            errBody.code === "QUOTA_EXHAUSTED" || res.status === 429;
+          setAnswerError({
+            title: isQuota ? "API Quota Limit Reached" : "Unable to Generate Answer",
+            message: errMsg,
+          });
+          toast.error(errMsg, { id: loadingToastId });
+          return;
+        }
+
+        // Read file references from the response header BEFORE consuming the body.
+        // Falls back to empty array if the header is missing or cannot be parsed.
+        const referencesHeader = res.headers.get("X-File-References");
+        try {
+          const parsed = (
+            referencesHeader ? JSON.parse(referencesHeader) : []
+          ) as unknown;
+          setFilesReferences(
+            Array.isArray(parsed)
+              ? (parsed as CodeFileReference[])
+              : [],
+          );
+        } catch {
+          setFilesReferences([]);
+        }
+
+        if (!res.body) throw new Error("No response body");
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            const text = decoder.decode(value, { stream: true });
+            setAnswer((ans) => ans + text);
+          }
+
+          toast.success("Answer ready!", { id: loadingToastId });
+          return;
+        } catch (streamErr) {
+          if (streamErr instanceof DOMException && streamErr.name === "AbortError") {
+            throw streamErr;
+          }
+          if (attempt < MAX_STREAM_ATTEMPTS) {
+            console.warn(
+              `[AskQuestionCard] Stream interrupted on attempt ${attempt}/${MAX_STREAM_ATTEMPTS}, retrying...`,
+              streamErr,
+            );
+            continue;
+          }
+          throw streamErr;
+        }
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        toast.dismiss(loadingToastId);
         return;
       }
       const message =
@@ -307,7 +319,6 @@ export default function AskQuestionCard() {
       });
       toast.error(message, { id: loadingToastId });
     } finally {
-      window.clearTimeout(timeoutId);
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }

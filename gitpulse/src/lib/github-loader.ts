@@ -172,6 +172,8 @@ const KNOWN_BINARY_EXTENSIONS = new Set([
   ".pdf",
   // Source maps and minified outputs
   ".map",
+  // TypeScript incremental build cache
+  ".tsbuildinfo",
   // Lottie native format
   ".lottie",
 ]);
@@ -481,9 +483,10 @@ export const loadGithubRepo = async (
       ".nyc_output",
 
       // -----------------------------------------------------------------------
-      // Log files.
+      // Log files & TypeScript incremental build cache.
       // -----------------------------------------------------------------------
       "*.log",
+      "*.tsbuildinfo",
 
       // -----------------------------------------------------------------------
       // Minified / bundled / source-map files.

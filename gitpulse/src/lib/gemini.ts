@@ -41,7 +41,13 @@ type CommitSummary = {
 // ---------------------------------------------------------------------------
 
 /** Gemini generative model used for commit summarisation. */
-const SUMMARISE_MODEL = 'gemini-3.6-flash';
+const SUMMARISE_MODEL = 'gemini-3.5-flash-lite';
+
+/** Gemini generative model used for RAG Q&A streaming. */
+const QA_MODEL = 'gemini-3.5-flash-lite';
+
+/** Maximum number of commits sent in a single summarisation request. */
+const SUMMARISE_BATCH_SIZE = 2;
 
 /**
  * Gemini embedding model. gemini-embedding-2 supports variable dimensions.
@@ -52,8 +58,11 @@ const EMBEDDING_MODEL = 'gemini-embedding-2';
 /** Number of dimensions required by the vector(768) pgvector column. */
 const EMBEDDING_DIMENSIONS = 768;
 
-/** Maximum Gemini retry attempts on 503 UNAVAILABLE. */
+/** Maximum Gemini retry attempts on 503 UNAVAILABLE for embeddings. */
 const MAX_RETRIES = 3;
+
+/** Maximum Gemini retry attempts on 503 UNAVAILABLE for generation before key failover. */
+const GENERATION_503_MAX_RETRIES = 2;
 
 /** Minimum cosine similarity required for a source-code chunk to be retrieved. */
 const RETRIEVAL_SIMILARITY_THRESHOLD = 0.5;
@@ -98,7 +107,7 @@ const DIFF_KNOWN_BINARY_EXTENSIONS = new Set([
   '.mp3', '.wav', '.ogg', '.flac', '.aac',
   '.mp4', '.mov', '.avi', '.webm', '.mkv',
   '.zip', '.tar', '.gz', '.bz2', '.7z', '.rar', '.exe', '.dll', '.so', '.dylib', '.wasm',
-  '.pdf', '.map', '.lottie',
+  '.pdf', '.map', '.tsbuildinfo', '.lottie',
 ]);
 
 const DIFF_INDEXABLE_JSON_FILENAMES = new Set([
@@ -153,7 +162,7 @@ function buildGenerationKeyPool(): KeyClient[] {
 const generationPool: KeyClient[] = buildGenerationKeyPool();
 let generationKeyIndex = 0;
 const generationCooldowns = new Map<number, number>();
-const COOLDOWN_MS = 60 * 60 * 1000; // 1 hour cooldown for 429 quota exhaustion
+const COOLDOWN_MS = 65_000; // 65s cooldown for 429 quota/rate-limit window reset
 
 /**
  * Executes a Gemini operation with Round-Robin key distribution, 
@@ -166,6 +175,8 @@ async function executeWithGenerationFailover<T>(
 ): Promise<T> {
   const poolSize = generationPool.length;
   let attempts = 0;
+  let saw503 = false;
+  let saw429 = false;
 
   while (attempts < poolSize) {
     if (signal?.aborted) {
@@ -185,7 +196,7 @@ async function executeWithGenerationFailover<T>(
     }
 
     let retryAttempt = 1;
-    while (retryAttempt <= MAX_RETRIES) {
+    while (retryAttempt <= GENERATION_503_MAX_RETRIES) {
       if (signal?.aborted) {
         throw new Error('Request aborted');
       }
@@ -202,20 +213,22 @@ async function executeWithGenerationFailover<T>(
         }
         const isUnavailable = error instanceof ApiError && error.status === 503;
         
-        if (isUnavailable && retryAttempt < MAX_RETRIES) {
-          const delayMs = 1000 * Math.pow(2, retryAttempt - 1); // 1s, 2s, 4s
+        if (isUnavailable && retryAttempt < GENERATION_503_MAX_RETRIES) {
+          const delayMs = 1000 * Math.pow(2, retryAttempt - 1); // 1s
           console.warn(`[Gemini Generation] API Key ${current.index} returned 503. Retrying in ${delayMs}ms.`);
           await sleep(delayMs, signal);
           retryAttempt++;
           continue;
         } else if (isUnavailable) {
-          console.warn(`[Gemini Generation] API Key ${current.index} failed with 503 after ${MAX_RETRIES} attempts. Failing over...`);
+          console.warn(`[Gemini Generation] API Key ${current.index} failed with 503 after ${GENERATION_503_MAX_RETRIES} attempts. Failing over...`);
+          saw503 = true;
           break; // Break retry loop to fail over to next key
         }
 
         if (isRateLimitError(error)) {
           console.warn(`[Gemini Generation] API Key ${current.index} hit rate limit (429). Failing over...`);
           generationCooldowns.set(current.index, Date.now() + COOLDOWN_MS);
+          saw429 = true;
           break; // Break retry loop to fail over
         }
 
@@ -228,6 +241,10 @@ async function executeWithGenerationFailover<T>(
     if (attempts < poolSize) {
       console.log(`[Gemini Generation] Trying next available key...`);
     }
+  }
+
+  if (saw503 && !saw429) {
+    throw new Error('Gemini servers are temporarily busy (503). Please try again in a moment.');
   }
 
   throw new Error('All available Gemini generation API keys are currently unavailable or quota-exhausted.');
@@ -541,14 +558,9 @@ function prepareCommitsForSummarization(commits: CommitInput[]): CommitInput[] {
 }
 
 /**
- * Summarises multiple git diffs in a SINGLE Gemini API call.
- * Accepts an array of { commitHash, diff } and returns { commitHash, summary }[]
- * matched by hash — never by array index.
- * Retries up to 3 times (with exponential backoff) on 503 UNAVAILABLE.
+ * Summarises a small batch of git diffs (1-2 commits) in a single Gemini API call.
  */
-export const aiSummariseCommits = async (
-  commits: CommitInput[]
-): Promise<CommitSummary[]> => {
+async function summariseCommitBatch(commits: CommitInput[]): Promise<CommitSummary[]> {
   if (commits.length === 0) return [];
 
   const preparedCommits = prepareCommitsForSummarization(commits);
@@ -634,6 +646,25 @@ export const aiSummariseCommits = async (
     const parsed: CommitSummary[] = JSON.parse(raw) as CommitSummary[];
     return parsed;
   });
+}
+
+/**
+ * Summarises git diffs sequentially in batches of 1-2 commits per Gemini API call.
+ * Accepts an array of { commitHash, diff } and returns { commitHash, summary }[]
+ * matched by hash — never by array index.
+ */
+export const aiSummariseCommits = async (
+  commits: CommitInput[]
+): Promise<CommitSummary[]> => {
+  if (commits.length === 0) return [];
+
+  const allSummaries: CommitSummary[] = [];
+  for (let i = 0; i < commits.length; i += SUMMARISE_BATCH_SIZE) {
+    const batch = commits.slice(i, i + SUMMARISE_BATCH_SIZE);
+    const batchSummaries = await summariseCommitBatch(batch);
+    allSummaries.push(...batchSummaries);
+  }
+  return allSummaries;
 };
 
 // ---------------------------------------------------------------------------
@@ -940,22 +971,23 @@ export async function askQuestionWithContext(
   const context = buildCodeContext(chunks);
 
   // --- Step 4: Build the final prompt ---
-  const prompt = `You are an AI code assistant who answers questions about the codebase.
-    Your target audience is a technical intern who is new to the codebase.
+  const prompt = `You are an expert AI code assistant who helps developers understand a codebase deeply.
+    Your target audience is a developer or technical intern onboarding onto the project.
 
-    AI assistant is a brand new, powerful, human-like artificial intelligence.
+    RESPONSE GUIDELINES:
+    - Explain concepts thoroughly, covering **what** something is, **why** it is designed that way, and **how** it works under the hood.
+    - For architecture or workflow questions, break down the complete end-to-end flow step by step using numbered lists.
+    - For code-related questions, reference the exact file paths, functions, components, libraries, state/data flow, and how different parts interact.
+    - Include practical examples and relevant code snippets (using fenced Markdown code blocks with language tags) from the context wherever useful.
+    - Structure your answer clearly using Markdown headings (\`##\`, \`###\`), bullet points, and numbered steps.
+    - Avoid overly short, generic, or surface-level answers—provide enough technical depth for someone learning the codebase.
+    - Adjust depth to the question's complexity: keep simple factual questions concise and direct, while giving thorough explanations for architecture, workflow, or implementation questions.
 
-    The traits of AI include expert knowledge, helpfulness, cleverness, and articulateness.
-
-    AI is a well-behaved and well-mannered individual.
-
-    AI is always friendly, kind, and inspiring, and he is eager to provide vivid and thoughtful responses to the user.
-
-    AI has the sum of all knowledge in their brain, and is able to accurately answer nearly any question about any topic in conversation.
-
-    If the question is asking about code or a specific file, provide a concise and practical answer. Explain only what is necessary to answer the question clearly. Avoid unnecessary background information, repetition, or overly detailed step-by-step explanations unless they are genuinely required.
-
-    Keep responses reasonably short and focused. Prefer a few clear paragraphs or concise bullet points over long explanations.
+    GROUNDING RULES:
+    - Base every statement strictly on the provided CONTEXT BLOCK.
+    - Never invent file paths, function names, libraries, or implementation details that do not appear in the context.
+    - If the context only partially answers the question, explain what is available and clearly state what specific information is missing rather than guessing.
+    - If no relevant context is provided at all, say: "I'm sorry, but I don't know the answer to that question based on the available repository context."
 
     START CONTEXT BLOCK
 
@@ -969,22 +1001,14 @@ export async function askQuestionWithContext(
 
     END OF QUESTION
 
-    AI assistant will take into account any CONTEXT BLOCK that is provided in a conversation.
-
-    If the context does not provide the answer to question, the AI assistant will say, "I'm sorry, but I don't know the answer to that question based on the available repository context."
-
-    AI assistant will not apologize for previous responses, but instead will indicate new information was gained.
-
-    AI assistant will not invent anything that is not drawn directly from the context.
-
-    Answer in markdown syntax, with code snippets if needed. Base the answer strictly on the provided context.`;
+    Answer in clean Markdown syntax grounded strictly in the CONTEXT BLOCK.`;
 
   // --- Step 5: Start streaming generation ---
   const geminiStream = await executeWithGenerationFailover(
     'Starting Q&A stream',
     async (client) => {
       return await client.models.generateContentStream({
-        model: SUMMARISE_MODEL, // gemini-3.6-flash
+        model: QA_MODEL, // gemini-3.5-flash-lite
         contents: [{ parts: [{ text: prompt }] }],
         config: signal ? { abortSignal: signal } : undefined,
       });
@@ -1008,13 +1032,12 @@ export async function askQuestionWithContext(
         }
         controller.close();
       } catch (err) {
+        if (signal?.aborted) {
+          controller.close();
+          return;
+        }
         console.error('[Gemini Q&A] Stream interrupted:', err);
-        // Gracefully end the stream so the server doesn't crash the pipe.
-        // Send a visible error message to the client's UI.
-        controller.enqueue(
-          encoder.encode('\n\n[Error: Connection to AI was interrupted mid-stream. Please try again.]')
-        );
-        controller.close();
+        controller.error(err);
       }
     },
   });
