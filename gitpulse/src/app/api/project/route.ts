@@ -151,8 +151,11 @@ export async function PATCH(request: Request) {
 
         const body = (await request.json().catch(() => ({}))) as {
             projectId?: string;
+            name?: string;
         };
         const projectId = body.projectId?.trim();
+        const isRename = typeof body.name === 'string';
+        const trimmedName = body.name?.trim();
 
         if (!projectId) {
             return NextResponse.json(
@@ -161,7 +164,14 @@ export async function PATCH(request: Request) {
             );
         }
 
-        // Verify the project belongs to the authenticated user before archiving
+        if (isRename && !trimmedName) {
+            return NextResponse.json(
+                { error: 'Project name is required' },
+                { status: 400 }
+            );
+        }
+
+        // Verify the project belongs to the authenticated user before updating
         const membership = await db.userToProject.findUnique({
             where: {
                 userId_projectId: {
@@ -181,14 +191,16 @@ export async function PATCH(request: Request) {
 
         const project = await db.project.update({
             where: { id: projectId },
-            data: { deletedAt: new Date() },
+            data: isRename
+                ? { name: trimmedName }
+                : { deletedAt: new Date() },
         });
 
         return NextResponse.json(project);
     } catch (error) {
-        console.error('Failed to archive project:', error);
+        console.error('Failed to update project:', error);
         return NextResponse.json(
-            { error: 'Failed to archive project' },
+            { error: 'Failed to update project' },
             { status: 500 }
         );
     }

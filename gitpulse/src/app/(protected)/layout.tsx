@@ -5,6 +5,7 @@ import { auth } from "@/lib/auth";
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { AppSidebar } from "@/components/appsidebar"
 import { UserButton } from "@/components/user-button"
+import { SearchBar } from "@/components/search-bar"
 
 type Props = {
   children: React.ReactNode
@@ -25,9 +26,8 @@ const SidebarLayout = async ({ children }: Props) => {
         <AppSidebar />
         <main className="flex-1 m-2 flex flex-col min-w-0">
           {/* //search box */}
-          <div className="flex h-14 items-center gap-2 border-sidebar-border bg-sidebar border shadow rounded-md p-2 px-4">
-            {/* <SearchBar /> */}
-            <div className="ml-auto"></div>
+          <div className="flex h-14 items-center gap-3 border-sidebar-border bg-sidebar border shadow rounded-md p-2 px-4">
+            <SearchBar />
             <UserButton />
           </div>
           

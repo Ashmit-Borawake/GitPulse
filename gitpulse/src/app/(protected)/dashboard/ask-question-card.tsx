@@ -5,6 +5,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -32,6 +34,7 @@ export default function AskQuestionCard() {
   >([]);
   const [saving, setSaving] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
+  const [confirmCloseOpen, setConfirmCloseOpen] = React.useState(false);
   const [answerError, setAnswerError] = React.useState<{
     title: string;
     message: string;
@@ -146,18 +149,18 @@ export default function AskQuestionCard() {
 
   const lockStatus = getLockStatusText();
 
-  const handleSaveAnswer = async () => {
+  const handleSaveAnswer = async (): Promise<boolean> => {
     if (!project?.id) {
       toast.error("No project selected.");
-      return;
+      return false;
     }
 
     if (!question.trim() || !answer.trim()) {
       toast.error("The question and answer are required.");
-      return;
+      return false;
     }
 
-    if (loading || saving || saved) return;
+    if (loading || saving || saved) return saved;
 
     setSaving(true);
     try {
@@ -183,14 +186,38 @@ export default function AskQuestionCard() {
       setSaved(true);
       toast.success("Answer saved successfully!");
       void refetch();
+      return true;
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Failed to save answer.";
       console.error("[AskQuestionCard] Save failed:", error);
       toast.error(message);
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const closeAndResetDialog = () => {
+    abortControllerRef.current?.abort();
+    if (loadingToastIdRef.current !== null) {
+      toast.dismiss(loadingToastIdRef.current);
+    }
+    setQuestion("");
+    setOpen(false);
+    setConfirmCloseOpen(false);
+    setAnswer("");
+    setAnswerError(null);
+    setFilesReferences([]);
+    setSaved(false);
+  };
+
+  const handleRequestClose = () => {
+    if (!saved && !loading && !answerError && answer.trim()) {
+      setConfirmCloseOpen(true);
+      return;
+    }
+    closeAndResetDialog();
   };
 
   const onSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -332,12 +359,10 @@ export default function AskQuestionCard() {
       <Dialog 
         open={open} 
         onOpenChange={(nextOpen) => {
-          setOpen(nextOpen);
-          if (!nextOpen) {
-            abortControllerRef.current?.abort();
-            if (loadingToastIdRef.current !== null) {
-              toast.dismiss(loadingToastIdRef.current);
-            }
+          if (nextOpen) {
+            setOpen(true);
+          } else {
+            handleRequestClose();
           }
         }}
         disablePointerDismissal
@@ -348,9 +373,12 @@ export default function AskQuestionCard() {
             <div className="flex items-center justify-between gap-4">
               <DialogTitle>
                 <div className="flex items-center gap-2">
-                  <div className="bg-primary text-primary-foreground flex h-8 w-8 items-center justify-center rounded-md font-bold">
-                    G
-                  </div>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/GitPulseLogo.png"
+                    alt="GitPulse"
+                    className="h-8 w-8 rounded-md object-cover"
+                  />
                   <span className="text-base font-semibold">GitPulse</span>
                 </div>
               </DialogTitle>
@@ -410,20 +438,7 @@ export default function AskQuestionCard() {
           <Button
             type="button"
             className="w-full bg-black text-white hover:bg-black/90 cursor-pointer"
-            onClick={() => {
-              abortControllerRef.current?.abort();
-              if (loadingToastIdRef.current !== null) {
-                toast.dismiss(loadingToastIdRef.current);
-              }
-              if (answerError) {
-                setQuestion("");
-              }
-              setOpen(false);
-              setAnswer("");
-              setAnswerError(null);
-              setFilesReferences([]);
-              setSaved(false);
-            }}
+            onClick={handleRequestClose}
           >
             {answerError ? "OK" : "Close"}
           </Button>
@@ -431,22 +446,63 @@ export default function AskQuestionCard() {
         </DialogContent>
       </Dialog>
 
-      <Card className="relative col-span-3 overflow-hidden">
+      <Dialog open={confirmCloseOpen} onOpenChange={setConfirmCloseOpen}>
+        <DialogContent className="border-2 border-black sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Save Answer?</DialogTitle>
+            <DialogDescription>
+              You haven&apos;t saved this answer yet. Would you like to save it
+              before closing?
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={saving}
+              onClick={closeAndResetDialog}
+            >
+              Don&apos;t Save
+            </Button>
+            <Button
+              type="button"
+              disabled={saving}
+              onClick={async () => {
+                const ok = await handleSaveAnswer();
+                if (ok) {
+                  closeAndResetDialog();
+                }
+              }}
+            >
+              {saving ? "Saving…" : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Card className="relative flex flex-col overflow-hidden md:col-span-2 lg:col-span-6">
         <CardHeader>
-          <CardTitle>Ask a question</CardTitle>
+          <CardTitle className="text-xl font-semibold">Ask a question</CardTitle>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={onSubmit}>
+        <CardContent className="flex flex-1 flex-col">
+          <form onSubmit={onSubmit} className="flex flex-1 flex-col justify-between gap-4">
             <Textarea
               placeholder="Which file should I edit to change the home page?"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               disabled={isLocked}
+              className="min-h-[120px] flex-1"
             />
-            <div className="h-4"></div>
-            <Button type="submit" disabled={loading || isLocked}>
-              Ask GitPulse !
-            </Button>
+            <div className="flex justify-end">
+              <Button
+                type="submit"
+                size="lg"
+                className="px-5"
+                disabled={loading || isLocked}
+              >
+                Ask GitPulse !
+              </Button>
+            </div>
           </form>
         </CardContent>
 

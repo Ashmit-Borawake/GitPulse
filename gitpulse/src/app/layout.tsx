@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   title: "GitPulse",
   description:
     "GitHub repository intelligence — AI-powered PR & issue analysis, workspace management, and developer insights.",
-  icons: [{ rel: "icon", url: "/favicon.ico" }],
+  icons: [{ rel: "icon", url: "/GitPulseLogo.png" }],
 };
 
 const geist = Geist({

@@ -53,9 +53,9 @@ const CreatePage = () => {
     <div className="flex h-full flex-col sm:flex-row items-center justify-center gap-6 sm:gap-12 p-4">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src="/createProject.png"
-        className="h-40 sm:h-56 w-auto hidden sm:block"
-        alt="create project"
+        src="/GitPulseLogo.png"
+        className="h-40 sm:h-56 w-auto hidden sm:block rounded-full object-contain"
+        alt="GitPulse logo"
       />
       <div className="w-full sm:w-auto max-w-md">
         <div>

@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import MDEditor from "@uiw/react-md-editor";
 import { useProject } from "@/hooks/use-project";
@@ -30,6 +31,9 @@ type SavedQuestion = {
 
 export default function QAPage() {
   const { projectId } = useProject();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const searchedQuestionId = searchParams.get("questionId");
   const [questionIndex, setQuestionIndex] = React.useState(0);
   const [open, setOpen] = React.useState(false);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
@@ -64,8 +68,25 @@ export default function QAPage() {
 
   const question = questions?.[questionIndex];
 
+  React.useEffect(() => {
+    if (!searchedQuestionId || !questions?.length) return;
+    const idx = questions.findIndex((q) => q.id === searchedQuestionId);
+    if (idx !== -1) {
+      setQuestionIndex(idx);
+      setOpen(true);
+    }
+  }, [searchedQuestionId, questions]);
+
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (!nextOpen && searchedQuestionId) {
+          router.replace("/QA");
+        }
+      }}
+    >
       <AskQuestionCard />
       <div className="h-4" />
       <h1 className="text-xl font-semibold">Saved Questions</h1>
@@ -137,10 +158,12 @@ export default function QAPage() {
           ref={sheetContentRef}
           initialFocus={sheetContentRef}
           tabIndex={-1}
-          className="w-full overflow-y-auto outline-none sm:w-[50vw] sm:max-w-[50vw] data-[side=right]:sm:max-w-[50vw]"
+          className="w-full overflow-y-auto outline-none sm:w-[70vw] sm:max-w-[70vw] data-[side=right]:sm:max-w-[70vw]"
         >
           <SheetHeader>
-            <SheetTitle>{question.question}</SheetTitle>
+            <SheetTitle className="text-2xl font-bold leading-snug">
+              {question.question}
+            </SheetTitle>
             <div data-color-mode="light" className="mt-2">
               <MDEditor.Markdown
                 source={question.answer}

@@ -7,6 +7,8 @@ import React from "react";
 import CommitLog from "./commit-log";
 import AskQuestionCard from "./ask-question-card";
 import ArchiveButton from "./archive-button";
+import SavedQuestionsCard from "./saved-questions-card";
+import AnalyticsCard from "./analytics-card";
 
 const DashboardPage = () => {
   const { project } = useProject();
@@ -59,8 +61,10 @@ const DashboardPage = () => {
       </div>
 
       <div className="mt-4">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-5">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-12">
           <AskQuestionCard />
+          <SavedQuestionsCard />
+          <AnalyticsCard />
         </div>
       </div>
       <div className="mt-8"></div>
