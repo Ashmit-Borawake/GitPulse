@@ -161,19 +161,22 @@ datasource db {
 }
 
 model User {
-  id             String          @id
-  name           String
-  email          String
-  emailVerified  Boolean         @default(false)
-  image          String?
-  firstName      String?
-  lastName       String?
-  credits        Int             @default(150)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  sessions       Session[]
-  accounts       Account[]
-  userToProjects UserToProject[]
+  id               String          @id
+  name             String
+  email            String
+  emailVerified    Boolean         @default(false)
+  image            String?
+  profileImage     Bytes?          // Stores binary image data
+  profileImageType String?
+  firstName        String?
+  lastName         String?
+  credits          Int             @default(150)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  sessions         Session[]
+  accounts         Account[]
+  userToProjects   UserToProject[]
+  questionsAsked   Question[]
 
   @@unique([email])
 }

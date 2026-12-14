@@ -82,7 +82,7 @@ src/lib/
     ↓ External API calls
 External Services
     ├── GitHub REST API (via Octokit + fetch)
-    ├── Google Gemini API (gemini-embedding-2, gemini-3.6-flash)
+    ├── Google Gemini API (gemini-embedding-2, gemini-3.5-flash-lite)
     └── PostgreSQL / Supabase (with pgvector)
 ```
 
@@ -167,7 +167,7 @@ Returns all active (`deletedAt: null`) `Project` records where the current user 
 
 ---
 
-### `PATCH /api/project` — Archive Project
+### `PATCH /api/project` — Archive or Rename Project
 
 **File:** `src/app/api/project/route.ts`
 
@@ -176,7 +176,18 @@ Returns all active (`deletedAt: null`) `Project` records where the current user 
 | Method | PATCH |
 | Auth | Required + `UserToProject` membership check |
 
-Soft-deletes a project by setting `deletedAt = new Date()` after verifying `projectId` and user membership (`403` if denied).
+If `name` is provided in the body (`{ projectId, name }`), validates non-empty `name` and renames the project; otherwise soft-deletes the project by setting `deletedAt = new Date()`. Verifies `projectId` and user membership (`403` if denied).
+
+---
+
+### `GET & PATCH /api/profile` and `GET & DELETE /api/profile/image` — User Profile & Binary Avatar
+
+**Files:** `src/app/api/profile/route.ts`, `src/app/api/profile/image/route.ts`
+
+- `GET /api/profile`: Returns user profile (`id`, `name`, `firstName`, `lastName`, `email`, `image`, `credits`, `createdAt`) plus `savedQuestionsCount` and active `projectsCount`.
+- `PATCH /api/profile`: Supports JSON (`firstName`, `lastName`, syncing `User.name` as `firstName + lastName`) and `multipart/form-data` (validates image `<= 5MB` and stores binary `profileImage` + `profileImageType` in PostgreSQL `"User"` via `$executeRaw`, setting `image` to `/api/profile/image?v=<timestamp>`).
+- `GET /api/profile/image`: Streams the binary `profileImage` from PostgreSQL with its `Content-Type`.
+- `DELETE /api/profile/image`: Clears `profileImage`, `profileImageType`, and `image` for the authenticated user.
 
 ---
 

@@ -42,12 +42,17 @@ It does **not** cover backend internals — that is `04_BACKEND_AND_RAG.md`.
 | `/` | `src/app/page.tsx` | Public | Home/landing page | ✅ Placeholder page |
 | `/auth/login` | `src/app/auth/login/page.tsx` | Public | User login | ✅ Implemented |
 | `/auth/signup` | `src/app/auth/signup/page.tsx` | Public | User registration | ✅ Implemented |
-| `/dashboard` | `src/app/(protected)/dashboard/page.tsx` | Protected | Main dashboard with Commit Log + Ask Question | ✅ Implemented |
+| `/dashboard` | `src/app/(protected)/dashboard/page.tsx` | Protected | Main dashboard with Ask Question, Q&A History, Analytics & Commit Log | ✅ Implemented |
 | `/create-project` | `src/app/(protected)/create-project/page.tsx` | Protected | Link a new GitHub repository | ✅ Implemented |
-| `/QA` | `src/app/(protected)/QA/page.tsx` | Protected | Ask questions + browse saved Q&A history in a slide-over sheet | ✅ Implemented |
+| `/QA` | `src/app/(protected)/QA/page.tsx` | Protected | Ask questions + browse/search saved Q&A history in a slide-over sheet | ✅ Implemented |
+| `/profile` | `src/app/(protected)/profile/page.tsx` | Protected | User profile: avatar upload/remove, name editing, credits/history/projects links | ✅ Implemented |
+| `/Analytics` | `src/app/(protected)/Analytics/page.tsx` | Protected | Analytics page | ✅ Placeholder (`To be implemented`) |
+| `/billing` | `src/app/(protected)/billing/page.tsx` | Protected | Billing page | ✅ Placeholder (`To be implemented`) |
 | `/api/auth/[...all]` | `src/app/api/auth/[...all]/route.ts` | — | Better Auth API handler | ✅ Implemented |
-| `/api/project` | `src/app/api/project/route.ts` | Auth required | Create/list/archive projects (`POST`, `GET`, `PATCH`) | ✅ Implemented |
+| `/api/project` | `src/app/api/project/route.ts` | Auth required | Create/list/rename/archive projects (`POST`, `GET`, `PATCH`) | ✅ Implemented |
 | `/api/project/status` | `src/app/api/project/status/route.ts` | Auth required | Live indexing & commit sync status (`GET`) | ✅ Implemented |
+| `/api/profile` | `src/app/api/profile/route.ts` | Auth required | Fetch/update user profile & binary avatar (`GET`, `PATCH`) | ✅ Implemented |
+| `/api/profile/image` | `src/app/api/profile/image/route.ts` | Auth required | Stream/delete binary profile image from PostgreSQL (`GET`, `DELETE`) | ✅ Implemented |
 | `/api/commits` | `src/app/api/commits/route.ts` | Auth required | Fetch commits for a project | ✅ Implemented |
 | `/api/Q&A` | `src/app/api/Q&A/route.ts` | Auth not checked (projectId validates scope) | RAG Q&A streaming endpoint | ✅ Implemented |
 | `/api/QuesSave` | `src/app/api/QuesSave/route.ts` | Auth required | Fetch saved questions (GET) / Save Q&A pair (POST) | ✅ Implemented |
@@ -62,7 +67,7 @@ It does **not** cover backend internals — that is `04_BACKEND_AND_RAG.md`.
 Root Next.js layout. Applies globally to every page.
 
 - Loads **Space Grotesk** (weights 300–700, via `Space_Grotesk` from `next/font/google`) and **Geist** (sans-serif, via `Geist` from `next/font/google`) fonts. Both are exposed as CSS variables.
-- Sets the root `<html>` language and applies both font CSS variables to the `<html>` tag.
+- Sets the root `<html>` language, favicon (`/GitPulseLogo.png`), and applies both font CSS variables to the `<html>` tag.
 - Wraps all children in `<Providers>`.
 - Renders `<Toaster />` (Sonner) **inside the root layout** alongside `<Providers>` — not inside the Providers component itself.
 
@@ -124,7 +129,7 @@ All routes inside `(protected)/` use this layout. It:
 1. Calls `auth.api.getSession({ headers })` server-side to verify the session.
 2. If no session → redirects to `/auth/login`.
 3. If session valid → renders the full dashboard shell.
-4. Renders the **AppSidebar** and **top bar**.
+4. Renders the **AppSidebar** (with project rename dialog and bottom profile footer) and **top bar** (with context-aware `<SearchBar />` + `<UserButton />`).
 5. Wraps content in a scrollable main area.
 
 ### Route Protection Mechanism
@@ -169,11 +174,12 @@ Uses the `useProject()` hook (`src/hooks/use-project.ts`) to get the currently s
 DashboardPage
 ├── GitHub Repository Banner
 │       └── Link to GitHub URL (ExternalLink icon)
-├── Grid Layout (grid-cols-5)
-│   └── AskQuestionCard    (spans 3 cols)
-│       ├── Markdown-rendered answer
-│       └── CodeReferences (File tabs with source code)
-│       (WorkspaceCard — commented out, not yet implemented)
+├── Grid Layout (lg:grid-cols-12)
+│   ├── AskQuestionCard    (lg:col-span-6)
+│   │   ├── Markdown-rendered answer + CodeReferences
+│   │   └── Unsaved-answer confirmation dialog on close
+│   ├── SavedQuestionsCard (lg:col-span-3, links to /QA)
+│   └── AnalyticsCard      (lg:col-span-3, links to /Analytics)
 └── CommitLog
 ```
 
@@ -208,6 +214,7 @@ This is the primary implemented AI interaction feature.
 
 ### Key Enhancements (Live Lock, Abort & Quota Handling)
 
+- **Save Confirmation & Input Reset:** Closing an unsaved completed answer prompts a **Save Answer?** dialog (**Don't Save** / **Save**); closing, saving, or discarding clears the question input.
 - **Indexing Lock Overlay:** `AskQuestionCard` polls `GET /api/project/status?projectId=...` every 1.5s and locks the Q&A form behind a progress-ring overlay (`loading_repo`, `chunking`, `embedding`, `saving`) until `indexing.stage === "ready"`.
 - **Request Cancellation:** Uses an `AbortController` (`req.signal`) so closing or cancelling an in-flight Q&A request aborts the Gemini stream cleanly.
 - **Quota Error State:** Displays a structured `answerError` card when `/api/Q&A` returns `429` (`QUOTA_EXHAUSTED`).

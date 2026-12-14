@@ -10,7 +10,8 @@ When joining a new project or reviewing a large codebase, developers often strug
 * **GitHub Repository Analysis:** Connect any public (or private) GitHub repository to start analyzing its contents immediately.
 * **Commit Summaries:** Automatically fetches recent commits via Octokit, filters out lockfiles/generated assets from diffs, allocates a 200K token budget using remaining-budget redistribution (with head/tail truncation for oversized diffs), and generates plain-English AI summaries via Gemini.
 * **Repository Indexing & Live Status:** Intelligently reads and processes the entire codebase (auto-detecting the repository's default branch), tracks live chunking/embedding/saving progress via `/api/project/status`, and locks Q&A behind a progress ring until indexing completes.
-* **Project Archiving:** Soft-deletes projects (`deletedAt`) from the dashboard via `PATCH /api/project` while preserving database history.
+* **Project Management & Search:** Users can rename or soft-delete (`deletedAt`) projects from the sidebar via `PATCH /api/project`, and switch projects or search saved Q&A questions from the context-aware top `Command` search bar (`SearchBar`).
+* **User Profile (`/profile`):** Displays user details, editable first/last name, binary profile image upload/removal stored in PostgreSQL (`profileImage Bytes?`), and clickable shortcuts to Billing (`/billing`), Saved Q&A (`/QA`), and Dashboard (`/dashboard`).
 * **AI-Powered Code Understanding:** Provides human-readable summaries of complex code files to make them easier to grasp.
 * **RAG-based Q&A:** Allows developers to chat directly with their codebase. You can ask specific questions like "How does the authentication work?" and get accurate, streamed answers grounded directly on the project's actual source code — not Gemini's general knowledge.
 * **Saved Q&A History (`/QA`):** Users can save any generated Q&A response (including its file references) to PostgreSQL via `/api/QuesSave` and browse all saved questions on the `/QA` page, opening each answer and its referenced code tabs in a slide-over sheet.
@@ -27,7 +28,7 @@ When joining a new project or reviewing a large codebase, developers often strug
 * **Database: PostgreSQL / Supabase:** A reliable relational database used to store user data, project details, and analyzed commits.
 * **ORM: Prisma:** Acts as a bridge between the backend code and the PostgreSQL database, making it easy and safe to read and write data.
 * **GitHub Integration: Octokit:** The official tool used to securely communicate with GitHub to fetch repository details and commit history.
-* **AI: Google Gemini:** The core intelligence engine that summarizes commits (`gemini-3.6-flash`) and generates embeddings (`gemini-embedding-2`).
+* **AI: Google Gemini:** The core intelligence engine that summarizes commits and answers Q&A (`gemini-3.5-flash-lite`) and generates embeddings (`gemini-embedding-2`).
 * **LangChain:** Used to efficiently load files directly from GitHub and split large code files into smaller, manageable chunks.
 * **RAG (Retrieval-Augmented Generation):** The system design that allows the AI to search the database for relevant code chunks before answering a question, ensuring answers are highly accurate and specific to the repository.
 * **Embeddings: Gemini Embedding 2 (`gemini-embedding-2`):** Converts chunks of code into 768-dimensional numerical vectors that capture semantic meaning, enabling accurate similarity searches at query time.
@@ -41,9 +42,9 @@ GitPulse operates using two main flows:
 
 **The Q&A Flow (RAG):**
 `GitHub Repository → Load Files → Chunk Code → Generate Embeddings (gemini-embedding-2) → Store in pgvector`
-`User Question → Query Embedding ("task: code retrieval | query: ...") → pgvector Similarity Search → Top-10 Relevant Code Chunks → Gemini 3.6 Flash → Streamed Answer`
+`User Question → Query Embedding ("task: code retrieval | query: ...") → pgvector Similarity Search → Top-10 Relevant Code Chunks → Gemini 3.5 Flash Lite → Streamed Answer`
 
-*First, the system downloads the code, breaks it into smaller pieces, and turns those pieces into searchable numbers (embeddings). When a user asks a question, the system formats the query using the asymmetric retrieval prefix and performs a cosine similarity search to retrieve the most relevant code chunks. These chunks are then provided to Gemini 3.6 Flash as a grounded context, which streams the answer back to the browser. The retrieved file references (fileName, filePath, chunkIndex, similarity) are sent in the `X-File-References` response header, separate from the streaming text body.*
+*First, the system downloads the code, breaks it into smaller pieces, and turns those pieces into searchable numbers (embeddings). When a user asks a question, the system formats the query using the asymmetric retrieval prefix and performs a cosine similarity search to retrieve the most relevant code chunks. These chunks are then provided to Gemini 3.5 Flash Lite as a grounded context, which streams the answer back to the browser. The retrieved file references (fileName, filePath, chunkIndex, similarity) are sent in the `X-File-References` response header, separate from the streaming text body.*
 
 **Note:** GitPulse does NOT generate per-chunk LLM summaries during indexing. Source code is embedded and stored directly. This avoids consuming unnecessary Gemini generation API quota during repository indexing.
 

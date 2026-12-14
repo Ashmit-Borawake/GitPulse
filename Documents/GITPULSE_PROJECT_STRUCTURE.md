@@ -49,7 +49,7 @@ GitPulse/                          ← Monorepo root
     │   └── schema.prisma          ← Prisma schema (PostgreSQL with auth, Project, Commit, and vector embeddings)
     │
     ├── public/
-    │   └── favicon.ico
+    │   └── GitPulseLogo.png       ← App logo & favicon
     │
     ├── src/
     │   ├── env.js                 ← Validated environment variable schema
@@ -65,23 +65,34 @@ GitPulse/                          ← Monorepo root
     │   │   │       └── page.tsx   ← Signup UI (Connected to authClient)
     │   │   │
     │   │   ├── (protected)/       ← Protected area layout group
-    │   │   │   ├── layout.tsx     ← Dashboard layout (AppSidebar + Topbar) + Session check
+    │   │   │   ├── layout.tsx     ← Dashboard layout (AppSidebar + SearchBar + UserButton) + Session check
+    │   │   │   ├── Analytics/
+    │   │   │   │   └── page.tsx   ← Analytics placeholder page
+    │   │   │   ├── billing/
+    │   │   │   │   └── page.tsx   ← Billing placeholder page
+    │   │   │   ├── profile/
+    │   │   │   │   └── page.tsx   ← User profile page (avatar upload/remove, name edit, stats)
     │   │   │   ├── QA/
     │   │   │   │   └── page.tsx   ← Q&A page: AskQuestionCard + saved questions list + slide-over Sheet viewer
     │   │   │   ├── dashboard/
-    │   │   │   │   ├── page.tsx              ← Dashboard main page
+    │   │   │   │   ├── page.tsx              ← Dashboard main page (3-card row + CommitLog)
+    │   │   │   │   ├── analytics-card.tsx    ← Dashboard Analytics pulse card (Merged/Open PRs, Total Commits)
     │   │   │   │   ├── archive-button.tsx    ← Archive project button with confirmation dialog
     │   │   │   │   ├── commit-log.tsx        ← UI component displaying AI summarized commits + sync status/retry
+    │   │   │   │   ├── saved-questions-card.tsx ← Dashboard Q&A History card linking to /QA
     │   │   │   │   ├── ask-question-card.tsx ← Q&A card: locks behind indexing progress ring, POSTs to /api/Q&A
-    │   │   │   │   │                            with AbortController, streams answer, handles 429 quota errors
+    │   │   │   │   │                            with AbortController, streams answer, save-confirm dialog on close
     │   │   │   │   └── code-references.tsx   ← Component to display file references using Tabs
     │   │   │   └── create-project/
     │   │   │       └── page.tsx   ← Create project UI form
     │   │   │
     │   │   └── api/
     │   │       ├── auth/[...all]/route.ts  ← Better Auth Next.js API handler
+    │   │       ├── profile/
+    │   │       │   ├── route.ts            ← GET & PATCH user profile + binary avatar upload
+    │   │       │   └── image/route.ts      ← GET & DELETE binary profile image in PostgreSQL
     │   │       ├── project/
-    │   │       │   ├── route.ts            ← Project creation (POST), listing (GET), archiving (PATCH);
+    │   │       │   ├── route.ts            ← Project creation (POST), listing (GET), rename/archive (PATCH);
     │   │       │   │                          triggers pollCommits & indexGithubRepo in background
     │   │       │   └── status/route.ts     ← GET ?projectId — live indexing & commit sync status
     │   │       ├── commits/route.ts        ← GET ?projectId — lists commits with ownership check
@@ -91,15 +102,18 @@ GitPulse/                          ← Monorepo root
     │   │       └── References_code/route.ts ← GET ?projectId & filePath — reconstructs full file from embedding chunks
     │   │
     │   ├── components/
-    │   │   ├── appsidebar.tsx     ← Dashboard Sidebar component
+    │   │   ├── appsidebar.tsx     ← Dashboard Sidebar (logo, nav, project rename, bottom profile footer)
+    │   │   ├── search-bar.tsx     ← Context-aware Command search (projects or saved Q&A)
     │   │   ├── user-button.tsx    ← User profile / Logout component
     │   │   ├── providers.tsx      ← Client providers (React Query)
     │   │   └── ui/                ← shadcn / Base UI component library
     │   │       ├── button.tsx
     │   │       ├── card.tsx
     │   │       ├── checkbox.tsx
+    │   │       ├── command.tsx    ← Command palette (cmdk) used by search-bar.tsx
     │   │       ├── dialog.tsx     ← Dialog modal (used by ask-question-card.tsx)
     │   │       ├── input.tsx
+    │   │       ├── input-group.tsx ← Input group primitives used by command.tsx
     │   │       ├── label.tsx
     │   │       ├── separator.tsx
     │   │       ├── sheet.tsx      ← Sheet / drawer (used by AppSidebar)
@@ -160,12 +174,12 @@ The Next.js application. Everything inside here is the actual codebase.
 ---
 
 ### `prisma/`
-Holds the Prisma ORM schema. Configured for PostgreSQL and contains the Better Auth models (`user`, `session`, `account`, `verification`) as well as GitPulse models (`Project`, `Commit`, `SourceCodeEmbedding`). The `User` model includes `credits` (Int, default 150), `firstName` (String?), and `lastName` (String?) fields. The Prisma client is generated into `node_modules/@prisma/client` during `postinstall`.
+Holds the Prisma ORM schema. Configured for PostgreSQL and contains the Better Auth models (`user`, `session`, `account`, `verification`) as well as GitPulse models (`Project`, `Commit`, `SourceCodeEmbedding`, `Question`). The `User` model includes `credits` (Int, default 150), `firstName` (String?), `lastName` (String?), `profileImage` (Bytes?), and `profileImageType` (String?) fields. The Prisma client is generated into `node_modules/@prisma/client` during `postinstall`.
 
 ---
 
 ### `public/`
-Static assets served directly by Next.js at the root URL. Currently contains `favicon.ico` and `createProject.png`.
+Static assets served directly by Next.js at the root URL. Currently contains `GitPulseLogo.png` (used as the app logo and favicon).
 
 ---
 
@@ -222,12 +236,12 @@ Utility functions and singleton instances shared across the application.
   - `indexGithubRepo()` — top-level orchestrator: load → embed → insert into `SourceCodeEmbedding` via Prisma + `$executeRaw` for the vector column while updating `project-status.ts`.
 - `project-status.ts` — In-memory `ProjectRuntimeStatus` store tracking `indexing` stages (`loading_repo`, `chunking`, `embedding`, `saving`, `ready`, `empty`, `failed`) and `commits` sync state (`idle`, `syncing`, `completed`, `failed`), plus `formatCommitSyncError()` and `isGeminiQuotaExhaustedError()`.
 - `gemini.ts` — Google GenAI integration. Contains:
-  - `aiSummariseCommits()` — batch commit summarization via `gemini-3.6-flash` with file-level diff filtering, a 200K token (`500K` char) diff budget, remaining-budget redistribution, and 60/40 head/tail truncation, protected by the Generative Key Pool.
+  - `aiSummariseCommits()` — sequential 1–2 commit batch summarization via `gemini-3.5-flash-lite` with file-level diff filtering, a 200K token (`500K` char) diff budget, remaining-budget redistribution, and 60/40 head/tail truncation, protected by the Generative Key Pool.
   - `generateEmbedding()` — **6-key** round-robin embedding via `gemini-embedding-2` (`GEMINI_API_KEY_1` – `GEMINI_API_KEY_6`) with transparent 429 key rotation and 503 exponential backoff. Refined `isRateLimitError()` helper correctly distinguishes genuine quota 429s from auth failures and policy violations.
   - `retrieveRelevantCode()` *(private)* — formats the query text as `task: code retrieval | query: <question>`, embeds it, and runs a pgvector cosine-similarity search against `SourceCodeEmbedding.embedding` with a `0.5` threshold, `projectId` isolation, ordered DESC, limited to 10 results.
   - `buildCodeContext()` *(private)* — assembles retrieved chunks into a `source: / code content:` context string for the Gemini prompt.
   - `askQuestionWithContext()` *(exported)* — full RAG orchestrator. Uses the Generative Key Pool to stream the Gemini answer. Returns `{ stream: ReadableStream<Uint8Array>, filesReferences: FileReference[] }`. The stream is a native `ReadableStream` wrapping the `@google/genai` async iterable. File references contain only metadata — no source code, bypassing HTTP header limits.
-  - `executeWithGenerationFailover()` *(private)* — dedicated generative helper employing round-robin selection, 429 quota failover, 1-hour cooldowns, and 503 exponential backoff.
+  - `executeWithGenerationFailover()` *(private)* — dedicated generative helper employing round-robin selection, 429 quota failover, 1-hour cooldowns, and separate 503 exponential backoff tracking (`GENERATION_503_MAX_RETRIES = 2`).
 
 ---
 
