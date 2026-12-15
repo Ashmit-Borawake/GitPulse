@@ -87,12 +87,19 @@ export function AppSidebar() {
     },
   });
 
+  const joinedProfileName = [
+    profile?.firstName?.trim(),
+    profile?.lastName?.trim(),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const trimmedProfileName = profile?.name?.trim();
   const profileFullName =
-    [profile?.firstName?.trim(), profile?.lastName?.trim()]
-      .filter(Boolean)
-      .join(" ") ||
-    profile?.name?.trim() ||
-    "Profile";
+    joinedProfileName.length > 0
+      ? joinedProfileName
+      : trimmedProfileName && trimmedProfileName.length > 0
+        ? trimmedProfileName
+        : "Profile";
   const profileInitial = profileFullName[0]?.toUpperCase() ?? "U";
   const [renameOpen, setRenameOpen] = React.useState(false);
   const [editingProject, setEditingProject] = React.useState<{

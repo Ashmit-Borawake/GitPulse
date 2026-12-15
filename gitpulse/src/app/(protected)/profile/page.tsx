@@ -133,11 +133,11 @@ export default function ProfilePage() {
     }
   };
 
-  const fullName =
-    [profile?.firstName, profile?.lastName].filter(Boolean).join(" ") ||
-    profile?.name ||
-    "";
-  const displayInitial = (fullName[0] || "U").toUpperCase();
+  const joinedName = [profile?.firstName, profile?.lastName]
+    .filter(Boolean)
+    .join(" ");
+  const fullName = joinedName.length > 0 ? joinedName : (profile?.name ?? "");
+  const displayInitial = (fullName[0] ?? "U").toUpperCase();
 
   if (isLoading) {
     return (
