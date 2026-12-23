@@ -43,6 +43,14 @@ export const useProject = () => {
     useEffect(() => {
         if (!hydrated) return;
         if (projects && projects.length > 0) {
+            const urlProjectId = new URLSearchParams(window.location.search).get('projectId');
+            if (urlProjectId && projects.some(p => p.id === urlProjectId)) {
+                if (projectId !== urlProjectId) {
+                    setProjectId(urlProjectId);
+                }
+                window.history.replaceState(null, '', pathname);
+                return;
+            }
             const isValid = projects.some(p => p.id === projectId);
             if (!projectId || !isValid) {
                 setProjectId(projects[0]?.id ?? '');
@@ -50,7 +58,7 @@ export const useProject = () => {
         } else if (projects && projects.length === 0 && projectId) {
             setProjectId('');
         }
-    }, [hydrated, projects, projectId, setProjectId]);
+    }, [hydrated, projects, projectId, setProjectId, pathname]);
 
     const project = projects?.find(p => p.id === projectId);
 

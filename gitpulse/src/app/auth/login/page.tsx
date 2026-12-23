@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 
@@ -56,8 +56,14 @@ function GitHubIcon({ className }: { className?: string }) {
 
 // ── Login Page ──────────────────────────────────────────────────────────────
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawCallbackUrl = searchParams.get("callbackUrl");
+  const safeCallbackUrl =
+    rawCallbackUrl?.startsWith("/") && !rawCallbackUrl.startsWith("//")
+      ? rawCallbackUrl
+      : null;
 
   // ── Form state ──────────────────────────────────────────────────────────────
   const [email, setEmail] = useState("");
@@ -97,7 +103,7 @@ export default function LoginPage() {
 
       // Session cookie set by Better Auth
       toast.success("Logged in successfully!");
-      router.push("/dashboard");
+      router.push(safeCallbackUrl ?? "/dashboard");
     } catch (error) {
       console.error("Login Error:", error);
       toast.error("Something went wrong. Please try again.");
@@ -113,7 +119,7 @@ export default function LoginPage() {
     try {
       await authClient.signIn.social({
         provider: "google",
-        callbackURL: "/dashboard",
+        callbackURL: safeCallbackUrl ?? "/dashboard",
       });
       // Better Auth will redirect — nothing else needed here
     } catch (error) {
@@ -130,7 +136,7 @@ export default function LoginPage() {
     try {
       await authClient.signIn.social({
         provider: "github",
-        callbackURL: "/dashboard",
+        callbackURL: safeCallbackUrl ?? "/dashboard",
       });
       // Better Auth will redirect — nothing else needed here
     } catch (error) {
@@ -366,7 +372,11 @@ export default function LoginPage() {
           >
             Don&apos;t have an account?{" "}
             <Link
-              href="/auth/signup"
+              href={
+                safeCallbackUrl
+                  ? `/auth/signup?callbackUrl=${encodeURIComponent(safeCallbackUrl)}`
+                  : "/auth/signup"
+              }
               className="font-medium underline-offset-4 transition-colors duration-150 hover:underline"
               style={{ color: "var(--gp-text-primary)" }}
             >
@@ -376,5 +386,13 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
   );
 }

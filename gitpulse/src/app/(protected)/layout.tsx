@@ -12,11 +12,16 @@ type Props = {
 }
 
 const SidebarLayout = async ({ children }: Props) => {
+  const headersList = await headers();
   const session = await auth.api.getSession({
-    headers: await headers(),
+    headers: headersList,
   });
 
   if (!session) {
+    const pathname = headersList.get("x-pathname") ?? "";
+    if (pathname.startsWith("/join/")) {
+      redirect(`/auth/login?callbackUrl=${encodeURIComponent(pathname)}`);
+    }
     redirect("/auth/login");
   }
 

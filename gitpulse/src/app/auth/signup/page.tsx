@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState, useEffect, useRef } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 
@@ -88,16 +88,22 @@ function PasswordField({
 
 // ── Signup Page ─────────────────────────────────────────────────────────────
 
-export default function SignupPage() {
+function SignupForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawCallbackUrl = searchParams.get("callbackUrl");
+  const safeCallbackUrl =
+    rawCallbackUrl?.startsWith("/") && !rawCallbackUrl.startsWith("//")
+      ? rawCallbackUrl
+      : null;
   const { data: session } = useSession();
   const isSigningUpRef = useRef(false);
 
   useEffect(() => {
     if (session && !isSigningUpRef.current) {
-      router.push("/dashboard");
+      router.push(safeCallbackUrl ?? "/dashboard");
     }
-  }, [session, router]);
+  }, [session, router, safeCallbackUrl]);
 
   // ── Form state ──────────────────────────────────────────────────────────────
   const [firstName, setFirstName] = useState("");
@@ -160,7 +166,7 @@ export default function SignupPage() {
 
       // Better Auth has created the user, account, and session cookie.
       toast.success("Account created successfully!");
-      router.push("/create-project");
+      router.push(safeCallbackUrl ?? "/create-project");
     } catch (error) {
       isSigningUpRef.current = false;
       console.error("Signup Error:", error);
@@ -349,7 +355,11 @@ export default function SignupPage() {
           >
             Already have an account?{" "}
             <Link
-              href="/auth/login"
+              href={
+                safeCallbackUrl
+                  ? `/auth/login?callbackUrl=${encodeURIComponent(safeCallbackUrl)}`
+                  : "/auth/login"
+              }
               className="font-medium underline-offset-4 transition-colors duration-150 hover:underline"
               style={{ color: "var(--gp-text-primary)" }}
             >
@@ -359,5 +369,13 @@ export default function SignupPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function SignupPage() {
+  return (
+    <Suspense fallback={null}>
+      <SignupForm />
+    </Suspense>
   );
 }
