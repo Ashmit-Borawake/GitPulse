@@ -93,11 +93,12 @@ Authentication is fully implemented using **Better Auth**.
 **Purpose:** Allows existing users to log into their account.
 
 **Behavior:**
-- Email/password login form
-- Google OAuth button (calls `authClient.signIn.social({ provider: "google" })`)
-- GitHub OAuth button (calls `authClient.signIn.social({ provider: "github" })`)
+- Email/password login form with `useState`, Remember Me checkbox, password visibility toggle, and "Forgot your password?" link (`/auth/forgot-password`)
+- "Back to Home" link (`/`)
+- Google OAuth button (calls `authClient.signIn.social({ provider: "google", callbackURL: "/dashboard" })`)
+- GitHub OAuth button (calls `authClient.signIn.social({ provider: "github", callbackURL: "/dashboard" })`)
 - Successful authentication → redirected to `/dashboard`
-- Errors displayed inline (invalid credentials, server error)
+- Errors displayed via Sonner `toast.error()` (including pre-check message `"Email not registered. Please sign up."` from `/api/auth/[...all]`)
 
 **Integration:** Uses `authClient` from `src/lib/auth-client.ts` → communicates with `/api/auth/[...all]` → Better Auth API handler → session created in PostgreSQL.
 
@@ -110,11 +111,12 @@ Authentication is fully implemented using **Better Auth**.
 **Purpose:** Allows new users to create an account.
 
 **Behavior:**
-- Email, password, (name) form fields
-- `react-hook-form` for form state management
-- Calls `authClient.signUp.email()` on submit
-- Successful signup → session created → redirected to dashboard
-- Validation errors shown inline
+- First name, last name, email, password, and confirm password fields with visibility toggles
+- Uses React `useState` for form state and client-side validation (min 8-char password, matching confirm password)
+- Automatically redirects authenticated users to `/dashboard` via `useSession()`
+- Calls `authClient.signUp.email({ name, firstName, lastName, email, password })` on submit
+- Successful signup → session created → redirected to `/dashboard`
+- Validation and server errors shown via Sonner `toast.error()`
 
 ---
 
@@ -215,9 +217,10 @@ This is the primary implemented AI interaction feature.
 ### Key Enhancements (Live Lock, Abort & Quota Handling)
 
 - **Save Confirmation & Input Reset:** Closing an unsaved completed answer prompts a **Save Answer?** dialog (**Don't Save** / **Save**); closing, saving, or discarding clears the question input.
-- **Indexing Lock Overlay:** `AskQuestionCard` polls `GET /api/project/status?projectId=...` every 1.5s and locks the Q&A form behind a progress-ring overlay (`loading_repo`, `chunking`, `embedding`, `saving`) until `indexing.stage === "ready"`.
+- **Indexing Lock Overlay:** `AskQuestionCard` polls `GET /api/project/status?projectId=...` every 1.5s until both indexing and commit sync finish, locking the Q&A form behind a progress-ring overlay (`loading_repo`, `chunking`, `embedding`, `saving`, `empty`, `failed`) until `indexing.stage === "ready"`. Shows a success toast when transitioning to ready.
 - **Request Cancellation:** Uses an `AbortController` (`req.signal`) so closing or cancelling an in-flight Q&A request aborts the Gemini stream cleanly.
-- **Quota Error State:** Displays a structured `answerError` card when `/api/Q&A` returns `429` (`QUOTA_EXHAUSTED`).
+- **Automatic Stream Retry:** If the response stream is interrupted mid-read, retries once from scratch (`MAX_STREAM_ATTEMPTS = 2`).
+- **Quota Error State:** Displays a structured `answerError` card when `/api/Q&A` returns `429` (`QUOTA_EXHAUSTED`) or other errors (button label changes to `OK`).
 
 ### Submission Flow — Step by Step
 
@@ -377,9 +380,9 @@ Query key `["commits", projectId]` means commits refresh when the selected proje
 
 | State | Display |
 |---|---|
-| Loading | `<p>Loading commits...</p>` |
-| Empty | `<p>No commits found.</p>` |
-| Data | Vertical timeline list of commits |
+| `Loading` | Spinner (`Loader2`) + `"Loading commits..."` while fetching or syncing |
+| `Empty / Failed` | Error card with `AlertCircle`, formatted `commitSyncError` from `/api/project/status`, and a **Retry** button |
+| `Data` | Vertical timeline list of commits |
 
 ### Commit Link
 
@@ -397,32 +400,38 @@ The `summary` field (AI-generated bullet points) is rendered inside a `<pre>` ta
 
 **File:** `src/components/appsidebar.tsx`
 
-The main navigation sidebar. Contains:
-- GitPulse brand identity
-- Navigation items: Dashboard (`/dashboard`), Q&A (`/QA`), Analytics (`/Analytics`, renamed from Workspace), Billing (`/billing`)
-- Project list from user's projects
-- Create Project link
-- User button
+The main collapsible navigation sidebar (`collapsible="icon"`, `variant="floating"`). Contains:
+- GitPulse logo & expand/collapse toggle (`PanelLeftClose` / `PanelLeftOpen`)
+- Navigation items: Dashboard (`/dashboard`), Q&A (`/QA`), Analytics (`/Analytics`), Billing (`/billing`) — project-required links show a toast if the user has 0 projects
+- Project list with per-project **Rename** pencil button and Dialog (`PATCH /api/project` with `{ projectId, name }`)
+- Create Project link (`/create-project`)
+- Bottom **Profile footer** showing the user's avatar/initial and full name from `GET /api/profile`, linking to `/profile`
 
 Uses shadcn `Sidebar` primitives from `src/components/ui/sidebar.tsx`.
+
+### SearchBar
+
+**File:** `src/components/search-bar.tsx`
+
+Context-aware `Ctrl+K` / `Cmd+K` command palette (`cmdk`) in the top bar:
+- On `/QA`: searches saved questions for the active project (`GET /api/QuesSave`) and navigates to `/QA?questionId=<id>` to open the detail `Sheet`.
+- On other protected routes: searches the user's projects, sets `projectId`, and navigates to `/dashboard`.
 
 ### UserButton
 
 **File:** `src/components/user-button.tsx`
 
-Displayed in the sidebar or top bar. Shows:
-- User avatar/image
-- User name or email
-- Logout action (`authClient.signOut()`)
+Displayed in the top bar. Renders an outline **Logout** button that calls `signOut()`, clears `gitpulse-projects` and `gitpulse-project-id` from `localStorage`, and redirects to `/auth/login`.
 
 ### useProject Hook
 
 **File:** `src/hooks/use-project.ts`
 
-Manages project selection state. Provides:
-- `project` — the currently selected project object
-- `projectId` — the ID of the selected project
-- Projects are fetched from `/api/project` via React Query.
+Manages project selection state backed by `useLocalStorage('gitpulse-project-id', '', { initializeWithValue: false })` with hydration safety:
+- Fetches active projects from `GET /api/project` via React Query (`['projects']`).
+- Auto-selects the first valid project when none is selected or the stored ID is no longer valid.
+- Redirects to `/create-project` if the user has 0 projects while visiting `/dashboard`, `/QA`, or `/Analytics`.
+- Returns `{ projects, project, projectId, setProjectId, isLoading }`.
 
 ### useRefetch Hook
 
@@ -439,8 +448,10 @@ All from **shadcn** — copied directly into the project:
 | `button.tsx` | All forms and actions |
 | `card.tsx` | AskQuestionCard, dashboard sections |
 | `checkbox.tsx` | Forms |
-| `dialog.tsx` | Q&A answer dialog |
-| `input.tsx` | Create Project form |
+| `command.tsx` | Command palette (`cmdk`) used by `SearchBar` |
+| `dialog.tsx` | Q&A answer dialog, rename/archive dialogs |
+| `input.tsx` | Forms |
+| `input-group.tsx` | Input group primitives used by `command.tsx` |
 | `label.tsx` | Forms |
 | `separator.tsx` | Layout |
 | `sheet.tsx` | Mobile sidebar drawer, `/QA` saved-question detail sheet |
@@ -465,6 +476,13 @@ All from **shadcn** — copied directly into the project:
 | AskQuestionCard | `/api/Q&A` | POST | Submit question, receive stream + file references |
 | AskQuestionCard | `/api/QuesSave` | POST | Save question, answer, and file references to PostgreSQL |
 | Q&A Page (`/QA`) | `/api/QuesSave` | GET `?projectId` | Fetch saved questions for the selected project |
+| Profile page (`/profile`) & AppSidebar footer | `/api/profile` | GET | Fetch user profile, credits, saved Q&A count, and active project count |
+| Profile page (`/profile`) | `/api/profile` | PATCH | Update `firstName`/`lastName` or upload binary `profileImage` (`multipart/form-data`) |
+| Profile page (`/profile`) | `/api/profile/image` | DELETE | Remove binary profile image from PostgreSQL |
+| AppSidebar (rename dialog) | `/api/project` | PATCH | Rename project (`{ projectId, name }`) |
+| ArchiveButton | `/api/project` | PATCH | Soft-delete/archive project (`{ projectId }`) |
+| AskQuestionCard / CommitLog | `/api/project/status` | GET `?projectId` | Poll live indexing & commit sync status |
+| SearchBar (on `/QA`) | `/api/QuesSave` | GET `?projectId` | Search saved questions and jump to `/QA?questionId=...` |
 | CodeReferences | `/api/References_code` | GET `?projectId&filePath` | Fetch reconstructed source code |
 
 ---

@@ -48,7 +48,7 @@
 | Auth | Better Auth (Email + Google + GitHub OAuth) |
 | ORM | Prisma 6 |
 | Database | PostgreSQL + pgvector |
-| AI | Google Gemini (`gemini-embedding-2` + `gemini-3.6-flash`) |
+| AI | Google Gemini (`gemini-embedding-2` + `gemini-3.5-flash-lite`) |
 | GitHub | Octokit |
 | Data Fetching | TanStack React Query |
 | Package Manager | pnpm |
@@ -72,7 +72,7 @@ Next.js API Routes
 User question
     → embed query (gemini-embedding-2, 768-d)
     → pgvector cosine search (top-10 chunks, scoped to project)
-    → Gemini 3.6 Flash generates answer from retrieved code
+    → Gemini 3.5 Flash Lite generates answer from retrieved code
     → streamed to browser; file references sent in response header
 ```
 

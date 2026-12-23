@@ -34,12 +34,12 @@ GitPulse/                          ← Monorepo root
 │   ├── 01_PROJECT_BLUEPRINT.md
 │   ├── 02_UI_DESIGN_SYSTEM.md
 │   ├── 03_PAGE_IMPLEMENTATION.md
-│   ├── 04_ANIMATIONS_AND_SCROLL.md
+│   ├── 04_BACKEND_AND_RAG.md
 │   ├── BETTER_AUTH_FLOW.md
-│   ├── GeminiKeyRoation.md        ← Gemini API key rotation design & implementation plan
-│   ├── RAG_RETRIEVAL_PROMPT.md    ← Implementation spec for the RAG Q&A backend
 │   ├── GITPULSE_PROJECT_STRUCTURE.md
-│   └── PROJECT_SUMMARY.md         ← High-level project overview & viva Q&A
+│   ├── PROJECT_SUMMARY.md         ← High-level project overview & viva Q&A
+│   ├── notes.txt
+│   └── WhatCopilotCanntDo.txt
 │
 ├── README.md                      ← Root-level placeholder README
 │
@@ -152,7 +152,6 @@ GitPulse/                          ← Monorepo root
     ├── next.config.js
     ├── next-env.d.ts              ← Auto-generated Next.js types (do not edit)
     ├── package.json
-    ├── test-octokit.js            ← Scratch script for testing octokit functionality
     ├── postcss.config.js
     ├── prettier.config.js
     ├── start-database.sh          ← Docker helper script for local PostgreSQL
@@ -223,7 +222,7 @@ Utility functions and singleton instances shared across the application.
   - `getCommitHashes()` — fetches the top-10 most recent commits via Octokit.
   - `filterUnprocessedCommits()` — filters out commits already in the DB.
   - `fetchCommitDiff()` — fetches raw `.diff` for a single commit via Octokit (`repos.getCommit` with `mediaType: { format: "diff" }`).
-  - `pollCommits()` — top-level orchestrator guarded by an `inFlightPolls` Map to prevent duplicate concurrent runs per project. Fetches diffs via `Promise.allSettled`, calls `aiSummariseCommits` once for the entire batch, then saves all records using `db.commit.createMany({ skipDuplicates: true })`.
+  - `pollCommits()` — top-level orchestrator guarded by an `inFlightPolls` Map to prevent duplicate concurrent runs per project. Fetches diffs via `Promise.allSettled`, summarizes sequentially in batches of 2 commits (`aiSummariseCommits`), and saves each batch via `db.commit.createMany({ skipDuplicates: true })`.
 - `github-loader.ts` — LangChain document loading, **hybrid file-filtering system**, chunking, and RAG indexing orchestration. Delegates all Gemini API calls (embedding + 429/503 handling) to `gemini.ts`. Key internals:
   - `KNOWN_SOURCE_EXTENSIONS` — allowlist of ~40 source/config/doc extensions always indexed.
   - `KNOWN_BINARY_EXTENSIONS` — blocklist of binary extensions (images, fonts, audio, video, archives) always excluded.
@@ -241,7 +240,7 @@ Utility functions and singleton instances shared across the application.
   - `retrieveRelevantCode()` *(private)* — formats the query text as `task: code retrieval | query: <question>`, embeds it, and runs a pgvector cosine-similarity search against `SourceCodeEmbedding.embedding` with a `0.5` threshold, `projectId` isolation, ordered DESC, limited to 10 results.
   - `buildCodeContext()` *(private)* — assembles retrieved chunks into a `source: / code content:` context string for the Gemini prompt.
   - `askQuestionWithContext()` *(exported)* — full RAG orchestrator. Uses the Generative Key Pool to stream the Gemini answer. Returns `{ stream: ReadableStream<Uint8Array>, filesReferences: FileReference[] }`. The stream is a native `ReadableStream` wrapping the `@google/genai` async iterable. File references contain only metadata — no source code, bypassing HTTP header limits.
-  - `executeWithGenerationFailover()` *(private)* — dedicated generative helper employing round-robin selection, 429 quota failover, 1-hour cooldowns, and separate 503 exponential backoff tracking (`GENERATION_503_MAX_RETRIES = 2`).
+  - `executeWithGenerationFailover()` *(private)* — dedicated generative helper employing round-robin selection, 429 quota failover, 65-second cooldowns (`COOLDOWN_MS = 65_000`), and 503 retry tracking (`GENERATION_503_MAX_RETRIES = 2`) with `AbortSignal` support.
 
 ---
 
@@ -329,7 +328,7 @@ Browser / Client
        │       ▼
        │   Top-10 source-code chunks
        │       │ ├──→ FileReference[] (fileName, filePath, chunkIndex, similarity)
-       │       └──→ Context string → Gemini 3.6 Flash (generateContentStream)
+       │       └──→ Context string → Gemini 3.5 Flash Lite (generateContentStream)
        │                               ▼
        │                    Response body: ReadableStream (text/plain)
        │                    Response header: X-File-References (JSON)
@@ -367,7 +366,7 @@ Used for client-side data fetching, caching, and state synchronization (e.g., fe
 Accessible UI components copied directly into `src/components/ui/`. Current components: `button`, `card`, `checkbox`, `dialog`, `input`, `label`, `separator`, `sheet`, `sidebar`, `skeleton`, `textarea`, `tooltip`.
 
 ### AI & Integrations
-- **Google GenAI (`@google/genai`)**: Used for commit summarization (`gemini-3.6-flash`) and 768-dimensional vector embeddings (`gemini-embedding-2`). Embedding calls use a **6-key embedding pool** (`GEMINI_API_KEY_1` – `GEMINI_API_KEY_6`) with round-robin rotation and transparent 429/503 error handling. A **separate 6-key Generative Pool** is used by both `aiSummariseCommits` and `askQuestionWithContext` with round-robin load balancing, 429 failover, 1-hour smart cooldowns, and 503 exponential backoff — all handled by the shared `executeWithGenerationFailover()` helper. The `isRateLimitError()` helper ensures only genuine quota 429s trigger rotation.
+- **Google GenAI (`@google/genai`)**: Used for commit summarization and RAG Q&A (`gemini-3.5-flash-lite`) and 768-dimensional vector embeddings (`gemini-embedding-2`). Embedding calls use a **multi-key embedding pool** (up to 10 keys, 6 configured: `GEMINI_API_KEY_1` – `GEMINI_API_KEY_6`) with round-robin rotation and transparent 429/503 error handling. A **separate Generative Pool** is used by both `aiSummariseCommits` and `askQuestionWithContext` with round-robin load balancing, 429 failover, 65-second cooldowns (`COOLDOWN_MS = 65_000`), and 503 retries (`GENERATION_503_MAX_RETRIES = 2`) — all handled by `executeWithGenerationFailover()`. The `isRateLimitError()` helper ensures only genuine quota 429s trigger rotation.
 - **LangChain (`@langchain/community`)**: Used for robust repository loading (`GithubRepoLoader`) and intelligent chunking (`RecursiveCharacterTextSplitter`).
 - **Octokit (`octokit`)**: Used to interact directly with the GitHub API for fetching commits and diffs.
 
@@ -410,11 +409,12 @@ Authentication is **fully implemented and active** using Better Auth.
 The database contains the core Better Auth models + standard GitPulse models:
 
 - `User`, `Session`, `Account`, `Verification` — Better Auth internal tables
-- `User` — Extended with `credits` (Int, default 150), `firstName` (String?), `lastName` (String?)
-- `Project` — Custom GitPulse table for workspace projects (stores optional `githubToken` for private repo access)
+- `User` — Extended with `credits` (Int, default 150), `firstName` (String?), `lastName` (String?), `profileImage` (Bytes?), `profileImageType` (String?)
+- `Project` — Custom GitPulse table for workspace projects (stores optional `githubToken` for private repo access and `deletedAt` for soft-delete archiving)
 - `UserToProject` — Many-to-many junction table linking Users to Projects
 - `Commit` — Stores individual Git commits with AI-generated summaries. Has `@@unique([projectId, commitHash])` to prevent duplicate insertions.
 - `SourceCodeEmbedding` — Stores chunked repository code, `fileName`, `filePath`, `chunkIndex`, and `768`-dimensional pgvector embeddings. Has `onDelete: Cascade` from `Project`.
+- `Question` — Stores saved Q&A pairs (`question`, `answer`, `filesReferences Json?`) linked to `Project` and `User`.
 
 ---
 
@@ -445,11 +445,11 @@ The following environment variables are used at runtime. Variables marked ✅ ar
 ## 11. Planned Next Steps
 
 1. **Dashboard Data Integration** — ✅ Connect the `/create-project` form to a REST endpoint to insert into the `Project` database model.
-2. **AI Commit Summarization** — ✅ End-to-end flow using Octokit + `gemini-3.6-flash` to automatically index and summarize new project commits.
+2. **AI Commit Summarization** — ✅ End-to-end flow using Octokit + `gemini-3.5-flash-lite` to automatically index and summarize new project commits.
 3. **Repository Vector Search (RAG)** — ✅ `indexGithubRepo` using LangChain to chunk and embed source code into `SourceCodeEmbedding` via pgvector.
-4. **Gemini Embedding Key Rotation** — ✅ **6-key** (`GEMINI_API_KEY_1`–`GEMINI_API_KEY_6`) round-robin embedding pool in `gemini.ts` eliminating 429 TPM quota errors on large repos. Refined `isRateLimitError()` distinguishes genuine quota 429s from auth failures and policy violations. A **separate 6-key Generative Pool** with `executeWithGenerationFailover()` protects commit summarization and Q&A streaming with round-robin load balancing, 429 failover, 1-hour smart cooldowns, and 503 exponential backoff.
+4. **Gemini Embedding Key Rotation** — ✅ Multi-key (`GEMINI_API_KEY_1`–`GEMINI_API_KEY_10`, 6 configured) round-robin embedding pool in `gemini.ts` eliminating 429 TPM quota errors on large repos. Refined `isRateLimitError()` distinguishes genuine quota 429s from auth failures and policy violations. A **separate Generative Pool** with `executeWithGenerationFailover()` protects commit summarization and Q&A streaming with round-robin load balancing, 429 failover, 65-second cooldowns (`COOLDOWN_MS = 65_000`), and 503 retries (`GENERATION_503_MAX_RETRIES = 2`).
 5. **File Filtering System** — ✅ Hybrid 6-rule `shouldIndexFile()` in `github-loader.ts`: extension allowlist (`KNOWN_SOURCE_EXTENSIONS`), binary blocklist (`KNOWN_BINARY_EXTENSIONS`), JSON special-casing (`INDEXABLE_JSON_FILENAMES`), asset-path segment exclusion, and binary-detection heuristic for unknown extensions.
-6. **Q&A Backend (RAG retrieval + streaming)** — ✅ `POST /api/Q&A` validates request, calls `askQuestionWithContext()` in `gemini.ts`, which embeds the query, retrieves top-10 source-code chunks from pgvector, builds a grounded context, and streams the `gemini-3.6-flash` answer as a native `ReadableStream`. File references are returned in the `X-File-References` response header.
+6. **Q&A Backend (RAG retrieval + streaming)** — ✅ `POST /api/Q&A` validates request, calls `askQuestionWithContext()` in `gemini.ts`, which embeds the query, retrieves top-10 source-code chunks from pgvector, builds a grounded context, and streams the `gemini-3.5-flash-lite` answer as a native `ReadableStream`. File references are returned in the `X-File-References` response header.
 7. **Ask Question UI (Frontend card)** — ✅ `ask-question-card.tsx` sends question + projectId to `/api/Q&A`, reads `X-File-References` header, consumes the streaming body via `getReader()` / `TextDecoder`, and stores the answer in state. Dialog opens on submit. Toasts show loading / success / error feedback.
 8. **Pipeline Logging** — ✅ Detailed `[GitHub Loader]`, `[Filter]`, `[Chunking]`, `[Embedding]`, `[Database]`, `[API QA]`, `[Gemini Q&A]` console logs throughout the entire pipeline. Prisma query logs silenced to reduce noise.
 9. **Q&A Answer Display** — ✅ Render the streamed `answer` inside the Dialog with Markdown rendering. Display retrieved `filesReferences` as a file-reference panel using Tabs to fetch and show source code.

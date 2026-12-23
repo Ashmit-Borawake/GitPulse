@@ -102,7 +102,7 @@ Better Auth catch-all route. Handles all authentication operations:
 - `GET /api/auth/callback/google` — Google OAuth callback
 - `GET /api/auth/callback/github` — GitHub OAuth callback
 
-No custom logic — routes directly to the Better Auth handler.
+No custom logic for OAuth or signup — routes directly to the Better Auth handler, except a pre-check on `POST /api/auth/sign-in/email` that returns `400 { message: "Email not registered. Please sign up." }` when the email is not found in `db.user`.
 
 ---
 
@@ -335,8 +335,11 @@ If an error occurs mid-stream, the stream gracefully enqueues an error message a
 
 Better Auth server configuration. Configured with:
 - PostgreSQL adapter via `prismaAdapter(db, { provider: "postgresql" })`
+- Session lifetime: `expiresIn: 2 days` (`60 * 60 * 24 * 2`), `updateAge: 1 day` (`60 * 60 * 24`)
+- Additional user fields: `firstName`, `lastName` (optional strings)
+- Account linking enabled for trusted providers (`["google", "github"]`), `requireLocalEmailVerified: false`, `updateUserInfoOnLink: true`
 - Email/password provider
-- Google OAuth social provider
+- Google OAuth social provider (maps `given_name` / `family_name` to `firstName` / `lastName`)
 - GitHub OAuth social provider
 
 Used in API routes via `auth.api.getSession({ headers })`.
@@ -394,19 +397,21 @@ if (!membership) → 403 "Project not found or access denied"
 
 #### `User`
 ```
-id             String   @id
-name           String
-email          String   @unique
-emailVerified  Boolean  @default(false)
-image          String?
-firstName      String?
-lastName       String?
-credits        Int      @default(150)
-createdAt      DateTime @default(now())
-updatedAt      DateTime @updatedAt
+id               String   @id
+name             String
+email            String   @unique
+emailVerified    Boolean  @default(false)
+image            String?
+profileImage     Bytes?
+profileImageType String?
+firstName        String?
+lastName         String?
+credits          Int      @default(150)
+createdAt        DateTime @default(now())
+updatedAt        DateTime @updatedAt
 ```
 
-Relations: `sessions`, `accounts`, `userToProjects`
+Relations: `sessions`, `accounts`, `userToProjects`, `questionsAsked`
 
 `credits` is schema-ready for a future credits system. Deduction logic is not yet implemented.
 
@@ -433,7 +438,7 @@ deletedAt    DateTime?
 createdAt    DateTime  @default(now())
 updatedAt    DateTime  @updatedAt
 ```
-Relations: `userToProjects`, `commits`, `sourceCodeEmbeddings`
+Relations: `userToProjects`, `commits`, `sourceCodeEmbeddings`, `questions`
 
 `githubToken` is optional — provided by user for private repos or higher API rate limits. Stored in plaintext in the DB (not encrypted at rest by application layer).
 
@@ -480,16 +485,31 @@ The `embedding` column uses pgvector's native `vector(768)` type. Prisma does no
 
 `onDelete: Cascade` means deleting a `Project` also deletes all its `SourceCodeEmbedding` records.
 
+#### `Question`
+```
+id              String   @id @default(cuid())
+createdAt       DateTime @default(now())
+updatedAt       DateTime @updatedAt
+question        String
+answer          String
+filesReferences Json?
+projectId       String
+userId          String
+```
+Stores saved Q&A pairs and lightweight file-reference metadata (`FileReference[]`) per project and user.
+
 ### Relationships
 
 ```
 User
   ↔ UserToProject (many-to-many)
   ↔ Project
+  → Question[] (one-to-many)
 
 Project
-  → Commit[] (one-to-many, cascade on delete)
+  → Commit[] (one-to-many)
   → SourceCodeEmbedding[] (one-to-many, cascade on delete)
+  → Question[] (one-to-many)
   → UserToProject[] (one-to-many)
 ```
 
@@ -572,12 +592,13 @@ if unprocessedCommits.length === 0 → return []
 fetchCommitDiff() × N (Promise.allSettled — parallel, failures don't abort others)
 → commitDiffs: { commitHash, diff }[]
 
-aiSummariseCommits(commitDiffs)          → { commitHash, summary }[] from Gemini
+aiSummariseCommits(batch)               → sequential batches of 1–2 commits → { commitHash, summary }[] from Gemini
 
-Build DB records, skip commits with no matching summary
+Build DB records for each batch, skip commits with no matching summary
 
-db.commit.createMany({ data: records, skipDuplicates: true })
-→ return commit count
+db.commit.createMany({ data: records, skipDuplicates: true }) per batch
+→ only throws if totalInserted === 0 && lastBatchError
+→ return { count: totalInserted }
 ```
 
 Errors during diff fetching are logged but don't abort the batch — `Promise.allSettled` ensures other commits are still processed.
@@ -669,8 +690,12 @@ Applied to each loaded document after retrieval. Returns `true` to index, `false
 #### Rule 1: Asset Path Segment Detection
 
 ```typescript
-const ASSET_PATH_SEGMENTS = ['/assets/', '/static/', '/images/', '/img/', '/icons/', '/fonts/', '/media/', '/public/'];
-if (ASSET_PATH_SEGMENTS.some(seg => filePath.includes(seg))) return false;
+const ASSET_PATH_SEGMENTS = [
+    '/assets/', '/src/assets/', '/public/assets/',
+    '/static/', '/images/', '/fonts/', '/icons/',
+    '/animations/', '/lottie/', '/media/',
+];
+if (ASSET_PATH_SEGMENTS.some(seg => normalized.includes(seg))) return [false, 'asset path'];
 ```
 
 Excludes files in directories that conventionally contain only static assets, regardless of file extension.
@@ -680,10 +705,14 @@ Excludes files in directories that conventionally contain only static assets, re
 #### Rule 2: Binary Extension Blocklist
 
 ```typescript
-const KNOWN_BINARY_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp',
+const KNOWN_BINARY_EXTENSIONS = ['.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp',
+    '.ico', '.bmp', '.tiff', '.avif',
     '.woff', '.woff2', '.ttf', '.eot', '.otf',
-    '.mp4', '.mp3', '.wav', '.ogg', '.webm',
-    '.zip', '.tar', '.gz', '.rar', '.7z', '.pdf', '.exe', '.dll'];
+    '.mp3', '.wav', '.ogg', '.flac', '.aac',
+    '.mp4', '.mov', '.avi', '.webm', '.mkv',
+    '.zip', '.tar', '.gz', '.bz2', '.7z', '.rar',
+    '.exe', '.dll', '.so', '.dylib', '.wasm',
+    '.pdf', '.map', '.tsbuildinfo', '.lottie'];
 ```
 
 If the file extension is in this blocklist → reject immediately. No text/heuristic check needed.
@@ -1012,10 +1041,11 @@ Step 4: Build Gemini prompt
 
 Step 5: executeWithGenerationFailover('Starting Q&A stream', async (client) => {
             return await client.models.generateContentStream({
-                model: 'gemini-3.6-flash',
+                model: 'gemini-3.5-flash-lite',
                 contents: [{ parts: [{ text: prompt }] }],
+                config: signal ? { abortSignal: signal } : undefined,
             });
-        });
+        }, signal);
 
 Step 6: Convert async iterable → ReadableStream<Uint8Array>
         (see Section 17)
@@ -1167,7 +1197,7 @@ function buildGenerationKeyPool(): KeyClient[] {
 const generationPool: KeyClient[] = buildGenerationKeyPool();
 let generationKeyIndex = 0;
 const generationCooldowns = new Map<number, number>();
-const COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
+const COOLDOWN_MS = 65_000; // 65s cooldown for 429 quota/rate-limit window reset
 ```
 
 `generationPool` stores `{ client, index }` pairs — the `index` is the original 1-based key number from the environment variable, used for clear logging (`"API Key 3"`) without revealing the actual key value.
@@ -1178,7 +1208,7 @@ const COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 |---|---|
 | `generationKeyIndex` | Global round-robin cursor (0-based, advances after each request) |
 | `generationCooldowns` | `Map<keyIndex, expiryTimestamp>` — tracks temporarily exhausted keys |
-| `COOLDOWN_MS` | `3,600,000` ms = 1 hour — duration of a key cooldown after 429 |
+| `COOLDOWN_MS` | `65_000` ms = 65 seconds — duration of a key cooldown after 429 |
 
 ### Round-Robin Sequence
 
@@ -1234,7 +1264,7 @@ Return result
 console.warn("API Key N hit rate limit (429). Failing over...")
     ↓
 generationCooldowns.set(key.index, Date.now() + COOLDOWN_MS)
-    (key is now in cooldown for 1 hour)
+    (key is now in cooldown for 65 seconds)
     ↓
 break inner retry loop
     ↓
@@ -1249,13 +1279,12 @@ The cooldown prevents future requests from repeatedly hitting the same exhausted
 
 ```
 503 on attempt 1 → wait 1s → retry
-503 on attempt 2 → wait 2s → retry
-503 on attempt 3 (MAX_RETRIES) → log "failed after N attempts. Failing over..."
+503 on attempt 2 (GENERATION_503_MAX_RETRIES = 2) → log "failed with 503 after 2 attempts. Failing over..."
     ↓
 break inner retry loop → outer loop tries next key
 ```
 
-Delays: `1000 * Math.pow(2, retryAttempt - 1)` → 1000ms, 2000ms, 4000ms.
+Delay: `1000 * Math.pow(2, retryAttempt - 1)` → 1000ms. (Note: the **embedding** pool uses `MAX_RETRIES = 3` with 1s and 2s waits before rotating keys.)
 
 ---
 
@@ -1328,7 +1357,7 @@ DIFF:
 ...
 ```
 
-This entire block is sent as ONE Gemini API call. Batching all commits reduces API requests and allows the model to see all changes in context.
+The prepared commit diffs are sent sequentially in small batches of 1–2 commits (`SUMMARISE_BATCH_SIZE = 2`, `BATCH_SIZE = 2` in `github.ts`). Each batch makes one Gemini API call and saves its results immediately via `db.commit.createMany({ skipDuplicates: true })`, so partial progress is preserved if a later batch fails.
 
 ### Model Behavior
 
@@ -1404,8 +1433,8 @@ Structured log prefixes used throughout the pipeline:
 | Embedding 429 | Rotate to next key in pool immediately | Transparent to caller |
 | All embedding keys exhausted (429) | Sleep 61s, reset cursor, retry | 61-second delay |
 | All embedding keys 503 | Throw immediately | Pipeline fails; retry indexing |
-| Generation 429 | 1-hour cooldown on key, advance to next | Transparent to caller |
-| Generation 503 | Exponential backoff (1s/2s/4s), then failover | Transparent if next key available |
+| Generation 429 | 65-second cooldown on key (`COOLDOWN_MS = 65_000`), advance to next | Transparent to caller |
+| Generation 503 | Retry with 1s backoff (`GENERATION_503_MAX_RETRIES = 2`), then failover | Transparent if next key available |
 | Non-retryable Gemini error | Throw immediately, no key rotation | Error surfaces to API caller |
 | All generation keys unavailable | Throw descriptive error | HTTP 429 (`QUOTA_EXHAUSTED`) or 500 to client |
 | Stream creation fails | Caught in API try/catch → 500 | Toast error shown to user |
@@ -1472,7 +1501,7 @@ Structured log prefixes used throughout the pipeline:
 | Duplicate commit prevention | ✅ Implemented | Schema constraint + skipDuplicates |
 | Concurrent poll guard | ✅ Implemented | `inFlightPolls` Map |
 | Commit diff fetching | ✅ Implemented | Raw diff via Octokit `repos.getCommit` |
-| Commit AI summarization | ✅ Implemented | Gemini 3.6 Flash, batch + 200K diff budgeting/truncation |
+| Commit AI summarization | ✅ Implemented | Gemini 3.5 Flash Lite, sequential batches of 1–2 + 200K diff budgeting/truncation |
 | Repository loading | ✅ Implemented | LangChain GithubRepoLoader |
 | Pass 1 file filtering | ✅ Implemented | GithubRepoLoader ignoreFiles/ignorePaths |
 | Pass 2 file filtering | ✅ Implemented | `shouldIndexFile()` 6-rule hybrid |
@@ -1487,8 +1516,8 @@ Structured log prefixes used throughout the pipeline:
 | File references | ✅ Implemented | Metadata-only in `X-File-References` header |
 | Generation key pool | ✅ Implemented | Round-robin, 429 failover, 503 retry, cooldowns |
 | 429 failover (generation) | ✅ Implemented | `executeWithGenerationFailover()` |
-| 503 exponential backoff (generation) | ✅ Implemented | 1s, 2s, 4s per key |
-| Smart cooldowns | ✅ Implemented | 1-hour in-memory Map |
+| 503 exponential backoff (generation) | ✅ Implemented | `GENERATION_503_MAX_RETRIES = 2` (1s wait) before key failover |
+| Smart cooldowns | ✅ Implemented | 65-second in-memory Map (`COOLDOWN_MS = 65_000`) |
 | Non-retryable error detection | ✅ Implemented | Immediate throw without rotation |
 | Credits deduction | ⚪ Not implemented | `User.credits` in schema; logic not built |
 | Workspace / PR / Issues | ⚪ Not implemented | Planned |

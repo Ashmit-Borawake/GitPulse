@@ -91,7 +91,7 @@ The Workspace is an AI-powered developer command center focused exclusively on G
 | Layer           | Choice                    | Notes                                 |
 | --------------- | ------------------------- | ------------------------------------- |
 | Framework       | Next.js 15, App Router    | No Pages Router                       |
-| Language        | JavaScript / JSX only     | **No TypeScript anywhere**            |
+| Language        | TypeScript / TSX          | Strict typing via `tsconfig.json`     |
 | Styling         | Tailwind CSS v4           |                                       |
 | API Layer       | Next.js API Routes (REST)|                                       |
 | Auth            | Better Auth               |                                       |
@@ -320,13 +320,15 @@ model Question {
 
 | Route | Method | Description |
 |---|---|---|
-| `/api/auth/[...all]` | POST/GET | Better Auth handler. |
-| `/api/project` | POST/GET/PATCH | Create project + background commit sync & indexing / List active projects / Archive project (`deletedAt`). |
+| `/api/auth/[...all]` | POST/GET | Better Auth handler (with email-existence pre-check on `sign-in/email`). |
+| `/api/profile` | GET/PATCH | Fetch user profile + counts / Update name & binary avatar (`profileImage`). |
+| `/api/profile/image` | GET/DELETE | Stream or delete binary profile image stored in PostgreSQL. |
+| `/api/project` | POST/GET/PATCH | Create project + background commit sync & indexing / List active projects / Rename or archive project (`deletedAt`). |
 | `/api/project/status` | GET | Live repository indexing & commit sync status (with DB fallback). |
-| `/api/commits` | GET | Fetch commits for a project. |
-| `/api/Q&A` | POST | Embed query → pgvector search → stream Gemini answer (with abort & 429 quota handling) + file refs. |
-| `/api/QuesSave` | GET/POST | List saved Q&A history for a project / Persist a question + answer pair. |
-| `/api/References_code` | GET | Fetch reconstructed source code chunks. |
+| `/api/commits` | GET | Fetch commits for a project (triggers background `pollCommits`). |
+| `/api/Q&A` | POST | Embed query → pgvector search → stream Gemini 3.5 Flash Lite answer (with abort & 429 quota handling) + `X-File-References` header. |
+| `/api/QuesSave` | GET/POST | List saved Q&A history for a project / Persist a question + answer pair (with duplicate check). |
+| `/api/References_code` | GET | Fetch reconstructed source code from stored overlapping chunks. |
 
 > **To be completed in the future.** Procedures for PR Intelligence and Issue Intelligence are defined when Workspace module is implemented.
 
