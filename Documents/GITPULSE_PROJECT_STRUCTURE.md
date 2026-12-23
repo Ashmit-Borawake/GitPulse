@@ -53,6 +53,7 @@ GitPulse/                          ← Monorepo root
     │
     ├── src/
     │   ├── env.js                 ← Validated environment variable schema
+    │   ├── middleware.ts          ← Injects x-pathname header for /join/:path* invite redirects
     │   │
     │   ├── app/                   ← Next.js App Router
     │   │   ├── layout.tsx         ← Root layout (fonts, providers)
@@ -70,6 +71,9 @@ GitPulse/                          ← Monorepo root
     │   │   │   │   └── page.tsx   ← Analytics placeholder page
     │   │   │   ├── billing/
     │   │   │   │   └── page.tsx   ← Billing placeholder page
+    │   │   │   ├── join/
+    │   │   │   │   └── [projectId]/
+    │   │   │   │       └── page.tsx ← Invite handler: adds UserToProject membership & redirects to dashboard
     │   │   │   ├── profile/
     │   │   │   │   └── page.tsx   ← User profile page (avatar upload/remove, name edit, stats)
     │   │   │   ├── QA/
@@ -79,7 +83,9 @@ GitPulse/                          ← Monorepo root
     │   │   │   │   ├── analytics-card.tsx    ← Dashboard Analytics pulse card (Merged/Open PRs, Total Commits)
     │   │   │   │   ├── archive-button.tsx    ← Archive project button with confirmation dialog
     │   │   │   │   ├── commit-log.tsx        ← UI component displaying AI summarized commits + sync status/retry
+    │   │   │   │   ├── invite-button.tsx     ← Shareable /join/[projectId] invite modal with Copy Link button
     │   │   │   │   ├── saved-questions-card.tsx ← Dashboard Q&A History card linking to /QA
+    │   │   │   │   ├── team-members.tsx      ← Team Members modal (Owner/You badges + invite trigger)
     │   │   │   │   ├── ask-question-card.tsx ← Q&A card: locks behind indexing progress ring, POSTs to /api/Q&A
     │   │   │   │   │                            with AbortController, streams answer, save-confirm dialog on close
     │   │   │   │   └── code-references.tsx   ← Component to display file references using Tabs
@@ -92,7 +98,7 @@ GitPulse/                          ← Monorepo root
     │   │       │   ├── route.ts            ← GET & PATCH user profile + binary avatar upload
     │   │       │   └── image/route.ts      ← GET & DELETE binary profile image in PostgreSQL
     │   │       ├── project/
-    │   │       │   ├── route.ts            ← Project creation (POST), listing (GET), rename/archive (PATCH);
+    │   │       │   ├── route.ts            ← Project creation (POST), listing & team members (GET), rename/archive (PATCH);
     │   │       │   │                          triggers pollCommits & indexGithubRepo in background
     │   │       │   └── status/route.ts     ← GET ?projectId — live indexing & commit sync status
     │   │       ├── commits/route.ts        ← GET ?projectId — lists commits with ownership check
@@ -190,10 +196,10 @@ Next.js **App Router** directory. Every folder with a `page.tsx` inside it becom
 | `app/` root | `/` | Placeholder page |
 | `app/auth/login/` | `/auth/login` | ✅ Fully functional (Email + OAuth) |
 | `app/auth/signup/` | `/auth/signup` | ✅ Fully functional (Email + password) |
-| `app/(protected)/` | `/QA`, `/create-project` | ✅ Protected layout group with Sidebar (`/QA` shows AskQuestionCard + saved Q&A Sheet) |
+| `app/(protected)/` | `/QA`, `/create-project`, `/join/[projectId]` | ✅ Protected layout group with Sidebar (`/QA` shows AskQuestionCard + saved Q&A Sheet; `/join/[projectId]` handles project invites) |
 | `app/(protected)/dashboard/` | `/dashboard` | ✅ Dashboard with Commit Log + Ask Question card |
 | `app/api/auth/[...all]/` | `/api/auth/*` | ✅ Better Auth API handler active |
-| `app/api/project/` | `/api/project` | ✅ POST: create project + background commit sync & RAG indexing; GET: list active projects; PATCH: archive project (`deletedAt`) |
+| `app/api/project/` | `/api/project` | ✅ POST: create project + background commit sync & RAG indexing; GET: list active projects or team members (`?projectId`); PATCH: rename or archive project (`deletedAt`) |
 | `app/api/project/status/` | `/api/project/status` | ✅ GET ?projectId — live indexing & commit sync progress (with DB fallback) |
 | `app/api/commits/` | `/api/commits` | ✅ GET ?projectId — lists commits with membership ownership check |
 | `app/api/Q&A/` | `/api/Q&A` | ✅ RAG Q&A API — validates request, calls `gemini.ts`, returns streaming text body + `X-File-References` header |
@@ -268,8 +274,12 @@ Contains `globals.css` — the single global stylesheet. This is where Tailwind 
 | `src/app/(protected)/QA/page.tsx` | Q&A page: renders `AskQuestionCard`, fetches saved questions via React Query (`['questions', projectId]`), and opens a right-side `Sheet` (auto-scrolled to top) with Markdown answer + `CodeReferences`. |
 | `src/app/(protected)/dashboard/ask-question-card.tsx` | Q&A card: locks behind indexing progress ring via `/api/project/status`, POSTs to `/api/Q&A` with abort support, reads `X-File-References` header, streams body, handles `429` quota errors, and saves answers via `POST /api/QuesSave`. |
 | `src/app/(protected)/dashboard/archive-button.tsx` | Archive button with confirmation dialog calling `PATCH /api/project`. |
+| `src/app/(protected)/dashboard/invite-button.tsx` | Shareable `/join/[projectId]` invite dialog with click-to-copy input and Copy Link button. |
+| `src/app/(protected)/dashboard/team-members.tsx` | Team Members dialog fetching `GET /api/project?projectId=...` with Owner/You badges and controlled `InviteButton` trigger. |
+| `src/app/(protected)/join/[projectId]/page.tsx` | Server page that adds the authenticated user to `UserToProject` and redirects to `/dashboard?projectId=...`. |
+| `src/middleware.ts` | Forwards `x-pathname` header on `/join/:path*` so `(protected)/layout.tsx` preserves `callbackUrl` during auth redirects. |
 | `src/app/api/auth/[...all]/route.ts` | The Better Auth API route handler. Automatically manages all auth requests. |
-| `src/app/api/project/route.ts` | POST: creates project and triggers `pollCommits` + `indexGithubRepo` in background. GET: lists active projects. PATCH: archives project (`deletedAt`). |
+| `src/app/api/project/route.ts` | POST: creates project and triggers `pollCommits` + `indexGithubRepo` in background. GET: lists active projects or team members (`?projectId`). PATCH: renames or archives project (`deletedAt`). |
 | `src/app/api/project/status/route.ts` | GET `?projectId` — returns live indexing & commit sync status from `project-status.ts` (with DB fallback). |
 | `src/app/api/commits/route.ts` | GET `?projectId` — verifies project membership, optionally polls new commits, returns sorted commit list. |
 | `src/env.js` | Type-safe environment variable validation using `@t3-oss/env-nextjs` and Zod. |

@@ -323,7 +323,7 @@ model Question {
 | `/api/auth/[...all]` | POST/GET | Better Auth handler (with email-existence pre-check on `sign-in/email`). |
 | `/api/profile` | GET/PATCH | Fetch user profile + counts / Update name & binary avatar (`profileImage`). |
 | `/api/profile/image` | GET/DELETE | Stream or delete binary profile image stored in PostgreSQL. |
-| `/api/project` | POST/GET/PATCH | Create project + background commit sync & indexing / List active projects / Rename or archive project (`deletedAt`). |
+| `/api/project` | POST/GET/PATCH | Create project + background commit sync & indexing / List active projects or fetch project team members (`?projectId`) / Rename or archive project (`deletedAt`). |
 | `/api/project/status` | GET | Live repository indexing & commit sync status (with DB fallback). |
 | `/api/commits` | GET | Fetch commits for a project (triggers background `pollCommits`). |
 | `/api/Q&A` | POST | Embed query → pgvector search → stream Gemini 3.5 Flash Lite answer (with abort & 429 quota handling) + `X-File-References` header. |

@@ -152,7 +152,7 @@ No custom logic for OAuth or signup — routes directly to the Better Auth handl
 
 ---
 
-### `GET /api/project` — List Projects
+### `GET /api/project` — List Projects or Fetch Team Members
 
 **File:** `src/app/api/project/route.ts`
 
@@ -160,10 +160,12 @@ No custom logic for OAuth or signup — routes directly to the Better Auth handl
 |---|---|
 | Method | GET |
 | Auth | Required |
+| Query | `?projectId=<string>` (optional) |
 
-Returns all active (`deletedAt: null`) `Project` records where the current user has a `UserToProject` membership.
+- **Without `projectId`:** Returns all active (`deletedAt: null`) `Project` records where the current user has a `UserToProject` membership.
+- **With `projectId`:** Verifies `UserToProject` membership (`403` if denied) and returns all `UserToProject` members for that project ordered by `createdAt: 'asc'`, including `user: { id, name, firstName, lastName, image }`.
 
-**Response (200):** Array of `Project` objects.
+**Response (200):** Array of `Project` objects (or `UserToProject` member objects when `projectId` is provided).
 
 ---
 

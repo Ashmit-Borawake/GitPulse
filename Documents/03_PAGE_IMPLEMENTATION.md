@@ -42,14 +42,15 @@ It does **not** cover backend internals — that is `04_BACKEND_AND_RAG.md`.
 | `/` | `src/app/page.tsx` | Public | Home/landing page | ✅ Placeholder page |
 | `/auth/login` | `src/app/auth/login/page.tsx` | Public | User login | ✅ Implemented |
 | `/auth/signup` | `src/app/auth/signup/page.tsx` | Public | User registration | ✅ Implemented |
-| `/dashboard` | `src/app/(protected)/dashboard/page.tsx` | Protected | Main dashboard with Ask Question, Q&A History, Analytics & Commit Log | ✅ Implemented |
+| `/dashboard` | `src/app/(protected)/dashboard/page.tsx` | Protected | Main dashboard with Team Members, Invite Members, Archive, Ask Question, Q&A History, Analytics & Commit Log | ✅ Implemented |
+| `/join/[projectId]` | `src/app/(protected)/join/[projectId]/page.tsx` | Protected | Accepts project invite links, adds `UserToProject` membership, and redirects to `/dashboard?projectId=...` | ✅ Implemented |
 | `/create-project` | `src/app/(protected)/create-project/page.tsx` | Protected | Link a new GitHub repository | ✅ Implemented |
 | `/QA` | `src/app/(protected)/QA/page.tsx` | Protected | Ask questions + browse/search saved Q&A history in a slide-over sheet | ✅ Implemented |
 | `/profile` | `src/app/(protected)/profile/page.tsx` | Protected | User profile: avatar upload/remove, name editing, credits/history/projects links | ✅ Implemented |
 | `/Analytics` | `src/app/(protected)/Analytics/page.tsx` | Protected | Analytics page | ✅ Placeholder (`To be implemented`) |
 | `/billing` | `src/app/(protected)/billing/page.tsx` | Protected | Billing page | ✅ Placeholder (`To be implemented`) |
 | `/api/auth/[...all]` | `src/app/api/auth/[...all]/route.ts` | — | Better Auth API handler | ✅ Implemented |
-| `/api/project` | `src/app/api/project/route.ts` | Auth required | Create/list/rename/archive projects (`POST`, `GET`, `PATCH`) | ✅ Implemented |
+| `/api/project` | `src/app/api/project/route.ts` | Auth required | Create/list/rename/archive projects & fetch team members via `?projectId` (`POST`, `GET`, `PATCH`) | ✅ Implemented |
 | `/api/project/status` | `src/app/api/project/status/route.ts` | Auth required | Live indexing & commit sync status (`GET`) | ✅ Implemented |
 | `/api/profile` | `src/app/api/profile/route.ts` | Auth required | Fetch/update user profile & binary avatar (`GET`, `PATCH`) | ✅ Implemented |
 | `/api/profile/image` | `src/app/api/profile/image/route.ts` | Auth required | Stream/delete binary profile image from PostgreSQL (`GET`, `DELETE`) | ✅ Implemented |
@@ -95,9 +96,10 @@ Authentication is fully implemented using **Better Auth**.
 **Behavior:**
 - Email/password login form with `useState`, Remember Me checkbox, password visibility toggle, and "Forgot your password?" link (`/auth/forgot-password`)
 - "Back to Home" link (`/`)
-- Google OAuth button (calls `authClient.signIn.social({ provider: "google", callbackURL: "/dashboard" })`)
-- GitHub OAuth button (calls `authClient.signIn.social({ provider: "github", callbackURL: "/dashboard" })`)
-- Successful authentication → redirected to `/dashboard`
+- Google OAuth button (calls `authClient.signIn.social({ provider: "google", callbackURL: safeCallbackUrl ?? "/dashboard" })`)
+- GitHub OAuth button (calls `authClient.signIn.social({ provider: "github", callbackURL: safeCallbackUrl ?? "/dashboard" })`)
+- Preserves safe relative `callbackUrl` query parameter (e.g., `/join/<projectId>`) across login, OAuth, and the `/auth/signup` link
+- Successful authentication → redirected to `safeCallbackUrl ?? "/dashboard"`
 - Errors displayed via Sonner `toast.error()` (including pre-check message `"Email not registered. Please sign up."` from `/api/auth/[...all]`)
 
 **Integration:** Uses `authClient` from `src/lib/auth-client.ts` → communicates with `/api/auth/[...all]` → Better Auth API handler → session created in PostgreSQL.
@@ -113,9 +115,10 @@ Authentication is fully implemented using **Better Auth**.
 **Behavior:**
 - First name, last name, email, password, and confirm password fields with visibility toggles
 - Uses React `useState` for form state and client-side validation (min 8-char password, matching confirm password)
-- Automatically redirects authenticated users to `/dashboard` via `useSession()`
+- Automatically redirects authenticated users to `safeCallbackUrl ?? "/dashboard"` via `useSession()` (guarded by `isSigningUpRef` during active form submission)
 - Calls `authClient.signUp.email({ name, firstName, lastName, email, password })` on submit
-- Successful signup → session created → redirected to `/dashboard`
+- Preserves safe relative `callbackUrl` query parameter across the `/auth/login` link
+- Successful signup → session created → redirected to `safeCallbackUrl ?? "/create-project"`
 - Validation and server errors shown via Sonner `toast.error()`
 
 ---
@@ -128,28 +131,29 @@ Authentication is fully implemented using **Better Auth**.
 
 All routes inside `(protected)/` use this layout. It:
 
-1. Calls `auth.api.getSession({ headers })` server-side to verify the session.
-2. If no session → redirects to `/auth/login`.
-3. If session valid → renders the full dashboard shell.
-4. Renders the **AppSidebar** (with project rename dialog and bottom profile footer) and **top bar** (with context-aware `<SearchBar />` + `<UserButton />`).
-5. Wraps content in a scrollable main area.
+1. `src/middleware.ts` (`matcher: ["/join/:path*"]`) forwards the `x-pathname` request header so server layouts can preserve invite destinations.
+2. `(protected)/layout.tsx` calls `auth.api.getSession({ headers })` server-side to verify the session.
+3. If no session → redirects to `/auth/login?callbackUrl=...` when `x-pathname` starts with `/join/`, or `/auth/login` otherwise.
+4. If session valid → renders the full dashboard shell.
+5. Renders the **AppSidebar** (with project rename dialog and bottom profile footer) and **top bar** (with context-aware `<SearchBar />` + `<UserButton />`).
+6. Wraps content in a scrollable main area.
 
 ### Route Protection Mechanism
 
 ```
-Request to /dashboard
+Request to /dashboard or /join/[projectId]
+    ↓
+middleware.ts (for /join/*) → sets x-pathname header
     ↓
 (protected)/layout.tsx
     ↓
 auth.api.getSession() → checks session cookie
     ↓ no session
-Redirect → /auth/login
+Redirect → /auth/login (with ?callbackUrl=/join/... for invite links)
 
     ↓ valid session
 Render sidebar + content
 ```
-
-No middleware file — protection is implemented at the layout level using server-side session checking.
 
 ---
 
@@ -189,8 +193,11 @@ DashboardPage
 
 - If `project` is null (no project selected), the banner URL is empty and Ask Question is non-functional (guards `if (!project?.id) return`).
 - Dashboard is client-rendered with no SSR data fetching — all data comes from React Query hooks.
-- `ArchiveButton` (`src/app/(protected)/dashboard/archive-button.tsx`) is implemented in the top-right header controls, allowing users to soft-delete/archive a project via `PATCH /api/project` with confirmation.
-- `TeamMembers`, `InviteButton`, and `WorkspaceCard` remain commented out / not yet implemented.
+- `TeamMembers` (`src/app/(protected)/dashboard/team-members.tsx`) and `InviteButton` (`src/app/(protected)/dashboard/invite-button.tsx`) are implemented alongside `ArchiveButton` (`src/app/(protected)/dashboard/archive-button.tsx`) in the top-right header controls:
+  - `TeamMembers` opens a Dialog fetching `GET /api/project?projectId=...`, showing each member's avatar/initial, full name, `"You"` badge, `"Owner"` badge (first member), and an `"Invite Members"` footer button that opens `InviteButton` in controlled mode.
+  - `InviteButton` opens a Dialog displaying the shareable `${window.location.origin}/join/${projectId}` link with click-to-copy and a **Copy Link** button.
+  - `ArchiveButton` allows users to soft-delete/archive a project via `PATCH /api/project` with confirmation.
+- `WorkspaceCard` remains not yet implemented.
 
 ---
 
@@ -405,7 +412,7 @@ The main collapsible navigation sidebar (`collapsible="icon"`, `variant="floatin
 - Navigation items: Dashboard (`/dashboard`), Q&A (`/QA`), Analytics (`/Analytics`), Billing (`/billing`) — project-required links show a toast if the user has 0 projects
 - Project list with per-project **Rename** pencil button and Dialog (`PATCH /api/project` with `{ projectId, name }`)
 - Create Project link (`/create-project`)
-- Bottom **Profile footer** showing the user's avatar/initial and full name from `GET /api/profile`, linking to `/profile`
+- Bottom **Profile footer** showing the user's avatar/initial and full name from `GET /api/profile`, with a `Pencil` edit icon on hover, linking to `/profile`
 
 Uses shadcn `Sidebar` primitives from `src/components/ui/sidebar.tsx`.
 
@@ -429,6 +436,7 @@ Displayed in the top bar. Renders an outline **Logout** button that calls `signO
 
 Manages project selection state backed by `useLocalStorage('gitpulse-project-id', '', { initializeWithValue: false })` with hydration safety:
 - Fetches active projects from `GET /api/project` via React Query (`['projects']`).
+- Reads `?projectId=` from the URL on hydration (used by `/join/[projectId]` redirects), selects that project if valid, and cleans the query string via `window.history.replaceState`.
 - Auto-selects the first valid project when none is selected or the stored ID is no longer valid.
 - Redirects to `/create-project` if the user has 0 projects while visiting `/dashboard`, `/QA`, or `/Analytics`.
 - Returns `{ projects, project, projectId, setProjectId, isLoading }`.
@@ -472,6 +480,7 @@ All from **shadcn** — copied directly into the project:
 | UserButton | `/api/auth/[...all]` | POST | Better Auth sign-out |
 | Create Project page | `/api/project` | POST | Create project + trigger commit sync + background indexing |
 | AppSidebar / useProject hook | `/api/project` | GET | Fetch user's projects |
+| TeamMembers | `/api/project` | GET `?projectId` | Fetch ordered team members for the selected project |
 | CommitLog | `/api/commits` | GET `?projectId` | Fetch commits for selected project |
 | AskQuestionCard | `/api/Q&A` | POST | Submit question, receive stream + file references |
 | AskQuestionCard | `/api/QuesSave` | POST | Save question, answer, and file references to PostgreSQL |
@@ -597,8 +606,9 @@ reset() → form cleared
 | Markdown rendering | ✅ Implemented | Used in Q&A Dialog |
 | File reference panel | ✅ Implemented | Tabs showing reconstructed source code |
 | Credits display | ⚪ Not implemented | Planned |
-| Team members | ⚪ Not implemented | Component commented out |
-| Invite button | ⚪ Not implemented | Component commented out |
+| Team members | ✅ Implemented | `team-members.tsx` + `GET /api/project?projectId=...` (Owner & You badges, invite shortcut) |
+| Invite button | ✅ Implemented | `invite-button.tsx` + `/join/[projectId]` route with copy-to-clipboard link |
+| Join project route (`/join/[projectId]`) | ✅ Implemented | Adds `UserToProject` membership and redirects to `/dashboard?projectId=...` |
 | Archive project | ✅ Implemented | `archive-button.tsx` + `PATCH /api/project` soft-delete (`deletedAt`) |
 | Workspace card | ⚪ Not implemented | Component commented out |
 
