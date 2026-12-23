@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
@@ -91,9 +91,10 @@ function PasswordField({
 export default function SignupPage() {
   const router = useRouter();
   const { data: session } = useSession();
+  const isSigningUpRef = useRef(false);
 
   useEffect(() => {
-    if (session) {
+    if (session && !isSigningUpRef.current) {
       router.push("/dashboard");
     }
   }, [session, router]);
@@ -134,6 +135,7 @@ export default function SignupPage() {
       return;
     }
 
+    isSigningUpRef.current = true;
     setIsLoading(true);
     try {
       const result = await authClient.signUp.email({
@@ -145,6 +147,7 @@ export default function SignupPage() {
       });
 
       if (result.error) {
+        isSigningUpRef.current = false;
         // Map common Better Auth errors to user-friendly messages
         const msg = result.error.message ?? "";
         if (msg.toLowerCase().includes("email")) {
@@ -157,8 +160,9 @@ export default function SignupPage() {
 
       // Better Auth has created the user, account, and session cookie.
       toast.success("Account created successfully!");
-      router.push("/dashboard");
+      router.push("/create-project");
     } catch (error) {
+      isSigningUpRef.current = false;
       console.error("Signup Error:", error);
       toast.error("Something went wrong. Please try again.");
     } finally {

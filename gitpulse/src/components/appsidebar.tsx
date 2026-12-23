@@ -303,7 +303,7 @@ export function AppSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton
               size="lg"
-              className="cursor-pointer bg-gray-100 hover:bg-gray-100 group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:justify-center"
+              className="group/profile cursor-pointer bg-gray-100 hover:bg-gray-100 group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:justify-center"
               render={<Link href="/profile" />}
             >
               {profile?.image ? (
@@ -321,6 +321,7 @@ export function AppSidebar() {
               <span className="truncate font-medium group-data-[collapsible=icon]:hidden">
                 {profileFullName}
               </span>
+              <Pencil className="text-muted-foreground ml-auto size-3.5 shrink-0 opacity-60 transition-opacity group-hover/profile:opacity-100 group-data-[collapsible=icon]:hidden" />
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
