@@ -115,6 +115,46 @@ export async function GET(request: Request) {
             );
         }
 
+        const { searchParams } = new URL(request.url);
+        const projectId = searchParams.get('projectId')?.trim();
+
+        if (projectId) {
+            const membership = await db.userToProject.findUnique({
+                where: {
+                    userId_projectId: {
+                        userId: session.user.id,
+                        projectId,
+                    },
+                },
+                select: { projectId: true },
+            });
+
+            if (!membership) {
+                return NextResponse.json(
+                    { error: 'Project not found or access denied' },
+                    { status: 403 }
+                );
+            }
+
+            const teamMembers = await db.userToProject.findMany({
+                where: { projectId },
+                orderBy: { createdAt: 'asc' },
+                include: {
+                    user: {
+                        select: {
+                            id: true,
+                            name: true,
+                            firstName: true,
+                            lastName: true,
+                            image: true,
+                        },
+                    },
+                },
+            });
+
+            return NextResponse.json(teamMembers);
+        }
+
         const projects = await db.project.findMany({
             where: {
                 userToProjects: {
